@@ -131,3 +131,22 @@ test('demo refresh starts at default and can restore it after a manual choice',a
  await demo.fetch('/api/settings/refresh',{method:'PUT',body:JSON.stringify({interval_seconds:null})});
  assert.equal((await (await demo.fetch('/api/state')).json()).refresh_interval_seconds,30);
 });
+
+test('team GPU reservations use only the simulated shared directory',async()=>{
+ const demo=createDemoRuntime();
+ const hostId='demo-gpu-free';
+ const path='/api/hosts/'+hostId+'/team-reservations';
+ const view=async runtime=>(await (await runtime.fetch('/api/state')).json()).hosts.find(host=>host.id===hostId).team_reservations;
+ const initial=await view(demo);
+ assert.equal(initial.items[0].owner,'alex');
+ const body={id:'team-test',board_id:initial.board_id,devices:['1'],end_at:Date.now()/1000+3600};
+ assert.equal((await demo.fetch(path,{method:'POST',body:JSON.stringify(body)})).status,200);
+ assert.equal((await view(demo)).items[1].owner,'demo');
+ assert.equal((await view(createDemoRuntime())).items.length,1);
+ assert.equal((await demo.fetch(path+'/settings',{method:'PUT',body:'{"path":"/team/demo"}'})).status,200);
+ assert.equal((await view(demo)).status,'disabled');
+ assert.equal((await demo.fetch(path+'/enable',{method:'POST'})).status,200);
+ assert.equal((await view(demo)).path,'/team/demo/');
+ demo.reset();
+ assert.equal((await view(demo)).items.length,1);
+});

@@ -1,0 +1,34 @@
+.team-reservation-cell{display:grid;gap:3px;color:var(--text)}
+.team-reservation-cell small,.team-reservation-dialog small{color:var(--muted)}
+.team-reservation-cell strong{overflow-wrap:anywhere}
+.team-reservation-dialog{width:min(640px,calc(100vw - 28px));padding:22px}
+.team-reservation-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.team-reservation-heading h2{display:flex;align-items:center;gap:9px;margin:0}
+.team-reservation-heading h2 svg,.team-reservation-settings summary svg{color:var(--accent)}
+.team-reservation-heading p,.team-reservation-enable p{margin:8px 0;color:var(--muted)}
+.team-reservation-settings{margin:14px 0;padding:12px;border:1px solid var(--line);border-radius:10px}
+.team-reservation-settings summary{cursor:pointer;overflow-wrap:anywhere}
+.team-reservation-settings summary svg{vertical-align:middle;margin-right:6px}
+.team-reservation-settings code{margin-left:6px;font-size:.85em;color:var(--muted)}
+.team-reservation-settings form{margin-top:12px;display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+.team-reservation-settings label{flex:1 1 210px}
+.team-reservation-form label,.team-reservation-settings label{display:grid;gap:6px}
+.team-reservation-form input:not([type=checkbox]),.team-reservation-settings input{width:100%;min-width:0;padding:8px}
+.team-reservation-form{display:grid;gap:12px}
+.team-reservation-form fieldset{min-width:0;margin:0;padding:8px 0 0;border:0}
+.team-reservation-form legend,.team-reservation-times label,.team-reservation-settings label{font-weight:600}
+.team-reservation-gpus{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:7px}
+.team-reservation-gpus label{display:flex;align-items:center;gap:6px;padding:8px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.team-reservation-gpus label:has(input:checked){border-color:var(--accent)}
+.team-reservation-times{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+.team-reservation-form button{justify-self:start}
+.team-reservation-list{border-top:1px solid var(--line);margin-top:15px}
+.team-reservation-list h3{margin:12px 0 8px}
+.team-reservation-list ul{display:grid;gap:6px;list-style:none;padding:0;margin:0}
+.team-reservation-list li{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:8px 0}
+.team-reservation-list time{color:var(--muted)}
+.team-reservation-popups{position:fixed;z-index:200;bottom:74px;right:18px;display:grid;gap:8px;max-width:min(420px,calc(100vw - 36px))}
+.team-reservation-popup{display:flex;align-items:center;gap:8px;padding:10px;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow)}
+.team-reservation-popup>svg{flex:none;color:var(--accent)}
+.team-reservation-popup>span{overflow-wrap:anywhere}
+.team-reservation-popup button{flex:none}

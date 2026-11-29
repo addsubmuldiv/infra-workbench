@@ -39,7 +39,7 @@ GROUPS = {
         'hosts/cluster-panel-history hosts/cluster-terminal-workspace'),
     'reservations': group(
         'reservations/test_reservations reservations/test_reservation_count reservations/test_reservation_edit reservations/test_group_reservations '
-        'reservations/test_resource_planning_integration reservations/test_mail reservations/test_notifications reservations/test_desktop_delivery',
+        'reservations/test_team_reservations reservations/test_resource_planning_integration reservations/test_mail reservations/test_notifications reservations/test_desktop_delivery',
         'reservations/reservations reservations/reservation-panel reservations/groupReservations reservations/mailSettings reservations/notifications reservations/notification-center'),
     'ssh': group(
         'ssh/test_ssh_password_routes ssh/test_ssh_proxy ssh/test_ssh_timeouts ssh/test_ssh_tunnels '

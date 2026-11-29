@@ -1,6 +1,7 @@
 import {MONITORING_REFRESH_INTERVAL_SECONDS} from '../../internalDefaults.ts';
 import type {Cluster} from '../hosts/clusterApi.ts';
 import {createDemoGroups} from './demoGroups.ts';
+import {createDemoTeamReservations} from './demoTeamReservations.ts';
 import {demoHistory} from './demoHistory.ts';
 import {createDemoPorts} from './demoPorts.ts';
 import {compareDemoLogs,demoLogAt,demoLogRecord,demoPrecisionFiles,demoPrecisionSamples} from './demoPrecision.ts';
@@ -18,7 +19,7 @@ function device(id:number,kind:string,busy:boolean,model=kind==='NPU'?'Ascend 91
   ...(inContainer?{host_cwd:id===0?'/home/demo/projects/train':null,
    container:{runtime:'docker',id:(id===0?'d3e01234':'d3e05678').repeat(8),name:id===0?'demo-training':'demo-image-job',pid:12+id,
     audit_login_user:id===0?'demo':null,host_cwd_status:id===0?'mapped':'unmapped'}}:{})};
- return {id:String(id),display_id:String(id),kind,name:model,
+ return {id:String(id),uuid:`demo-${kind.toLowerCase()}-${id}`,display_id:String(id),kind,name:model,
   memory_total:memory*GiB,memory_used:used*GiB,memory_free:(memory-used)*GiB,utilization:busy?94:0,
   temperature:busy?68:36,health:'OK',processes_known:true,processes:busy?[process]:[]};
 }
@@ -54,6 +55,7 @@ export function createDemoRuntime(){
  const fileVersions=new Map(Object.keys(initialFiles).map(name=>[name,1]));
  const idleSince=new Map<string,number>();
  const ports=createDemoPorts();
+ const team=createDemoTeamReservations(now);
  const groups=createDemoGroups(()=>hosts,()=>clusters,(host,id)=>events.unshift({id:++serial,created:now(),host,
   message:'[DEMO] 集群预约条件已满足 / Cluster alert matched',notify:false,url:'#reservations?group='+id}));
  const logConfigs=new Map<string,Record<string,unknown>>();
@@ -70,7 +72,7 @@ export function createDemoRuntime(){
   if(devices.some(id=>!host.snapshot.devices.some(d=>d.id===id)))return null;
   return {id,host_id:host.id,target:host.target,devices,labels:devices,mode:String(body.mode??'fixed'),required_count:Number(body.required_count??1),kind:String(body.kind??'GPU'),minimum_gib:Number(body.minimum_gib??1),wait_seconds:Number(body.wait_seconds??0),status:'waiting',idle_seconds:0,remaining_seconds:Number(body.wait_seconds??0),notified_at:null,email_notify:false,matched_devices:[],available_count:0,url:'#overview?host='+host.id,desktop:null} satisfies Reservation;
  };
- const reset=()=>{hosts=initialHosts();clusters=initialClusters();values={'infra-workbench:assistant-open:v1':'false'};revision=0;serial=0;events=[];rules=[];idleSince.clear();reservations=[reserve({host_id:'demo-gpu-busy',devices:['0'],wait_seconds:0})!];Object.keys(files).forEach(key=>delete files[key]);Object.assign(files,initialFiles);fileVersions.clear();Object.keys(initialFiles).forEach(name=>fileVersions.set(name,1));groups.reset();ports.reset();logConfigs.clear();interval=MONITORING_REFRESH_INTERVAL_SECONDS};reset();
+ const reset=()=>{hosts=initialHosts();clusters=initialClusters();values={'infra-workbench:assistant-open:v1':'false'};revision=0;serial=0;events=[];rules=[];idleSince.clear();reservations=[reserve({host_id:'demo-gpu-busy',devices:['0'],wait_seconds:0})!];Object.keys(files).forEach(key=>delete files[key]);Object.assign(files,initialFiles);fileVersions.clear();Object.keys(initialFiles).forEach(name=>fileVersions.set(name,1));groups.reset();ports.reset();team.reset();logConfigs.clear();interval=MONITORING_REFRESH_INTERVAL_SECONDS};reset();
  const fetchDemo:typeof fetch=async(input,init)=>{
   const request=input instanceof Request?input:null;const url=new URL(request?.url??String(input),'https://demo.invalid');
   // Relative paths only. Absolute URLs, including the real origin, fail closed.
@@ -82,8 +84,14 @@ export function createDemoRuntime(){
    if(method==='PUT'){for(const [key,value] of Object.entries(body.values??{})){if(body.only_missing&&key in values)continue;if(value===null)delete values[key];else if(typeof value==='string')values[key]=value}revision++}
    else if(method!=='GET')return blocked();return json({revision,values});
   }
-   if(path==='/state'&&method==='GET'){update();return json({hosts:hosts.map(h=>({...h,ssh_tunnels:ports.request(h.id,'tunnels',undefined,undefined,'GET',{})})),rules,reservations,group_reservations:groups.list(),events,server_time:now(),refresh_interval_seconds:interval,reservation_modes:['fixed','count']})}
+   if(path==='/state'&&method==='GET'){update();return json({hosts:hosts.map(h=>({...h,team_reservations:team.view(h.id),ssh_tunnels:ports.request(h.id,'tunnels',undefined,undefined,'GET',{})})),rules,reservations,group_reservations:groups.list(),events,server_time:now(),refresh_interval_seconds:interval,reservation_modes:['fixed','count']})}
    const [,namespace,id,feature,item,action]=path.split('/');
+   if(namespace==='hosts'&&feature==='team-reservations'){
+    const host=hosts.find(h=>h.id===id);
+    if(!host)return blocked();
+    const board=team.request(id,host.snapshot.devices,item,method,body);
+    return board?json(board):json({detail:'预约或路径不可用 / Booking or path unavailable'},409);
+   }
    if(namespace==='group-reservations'){const result=groups.request(method,id,feature,body);return result?json(result):blocked()}
    if(namespace==='hosts'&&['tunnels','services'].includes(feature)&&hosts.some(h=>h.id===id)){
     const result=ports.request(id,feature,item,action,method,body);return result?json(result):blocked();

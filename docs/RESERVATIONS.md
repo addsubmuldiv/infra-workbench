@@ -81,3 +81,15 @@
 从「新建预约」打开空白表单时，默认只使用 Windows 通知。需要邮件时，先在「设置」启用邮件通知并保存完整邮箱配置和授权码，再在预约弹窗勾选 **使用邮箱通知**；配置不可用时不能勾选，可点击「前往邮箱设置」。每条预约独立选择，编辑或再次预约会沿用原选择，已有预约不会因配置邮箱而自动开启。勾选后会同时发送邮件，列表中显示通知方式及邮件发送状态。配置步骤见 [邮件通知](MAIL.md)。
 
 预约用于等待提醒，不锁定设备、不替你启动任务，也不限制其他人使用。采集是定时检查，无法发现两次采集之间瞬间启动又退出的任务；启动训练前请再次检查资源。
+
+## 团队 GPU 预约
+
+在算力总览的机器卡片点击「团队预约」。第一位用户启用后，工作台通过现有 SSH 连接在服务器的默认路径 `/var/tmp/infra-workbench/` 建立共享文件。同一台服务器上的其他工作台会自动查找该路径。在「共享目录」中可以改用团队约定的绝对路径，使用自定义路径的成员需要选择同一个目录。
+
+工作台新建的目录允许服务器账号共同读写。已有目录沿用服务器上的目录权限。默认位置属于临时存储，可能被服务器清理；需要长期保留时可选持久共享目录。
+
+选中一张或多张 GPU，再设置结束时间。开始时间留空时立即生效。提交时会检查设备和时段冲突。每张卡的「团队预约」列显示预约人和时间，与采集到的实际使用状态同时可见。预约记录用于团队协调，实际计算资源仍由服务器上的任务或调度器使用。
+
+新预约会在后台同步后提醒其他在线成员。每个工作台为同一条预约生成一次提醒，首次发现看板时直接载入已有预约。消息进入通知中心，并由桌面、浏览器或前台页面中的一个入口弹出。消息里的定位链接可打开对应机器和 GPU。
+
+English: On a GPU host in Resource overview, open **Team reservations**. The first user can enable the shared board via SSH at `/var/tmp/infra-workbench/`. Other clients discover the default automatically. Teams can choose another absolute directory. New directories permit server accounts to read and write the board, while existing directory permissions remain in effect. The default is temporary storage. Choose GPUs and an end time, with an optional future start. The board shows the account and booking time beside the live device status and alerts other online users once per new booking.

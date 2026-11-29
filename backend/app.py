@@ -41,6 +41,7 @@ from .terminal.terminal import register_terminal_routes
 from .training_logs.log_routes import register_log_routes
 from .files.file_routes import register_file_routes
 from .reservations.reservations import ReservationBook
+from .reservations.team_reservations import TeamReservations, register_team_reservation_routes
 from .reservations.mail import MailService, register_mail_routes
 from .assistant.agent_api import AgentAPIService, register_agent_api_routes
 from .monitoring.resource_history import ResourceHistory
@@ -210,6 +211,8 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
     resource_stats = ResourceStats(store)
     reservations = ReservationBook(store, mail, max_sample_gap=max(30, refresh_interval + 15))
     snapshots, locks = {}, {}
+    team_reservations = TeamReservations(store, hosts, snapshots, ssh, state_changes.publish,
+                                         lambda: reservations.max_sample_gap)
     collect_tasks = {}
     collection_metrics = {}
     paused_collections = set()
@@ -473,6 +476,7 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
             mail_task = asyncio.create_task(mail.run()) if start_poll else None
             terminal_task=asyncio.create_task(app.state.terminals.watch_persistent(hosts)) if start_poll else None
             wall_task = asyncio.create_task(wall.watch()) if start_poll else None
+            team_task = asyncio.create_task(team_reservations.watch()) if start_poll else None
             async def expire_group_reservations():
                 while True:
                     try:
@@ -514,6 +518,10 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
             if terminal_task:
                 terminal_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):await terminal_task
+            if team_task:
+                team_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await team_task
             if wall_task:
                 wall_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -548,6 +556,8 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
     register_agent_api_routes(app, agent_api)
     register_mail_routes(app, mail)
     register_desktop_notification_routes(app, store)
+    register_team_reservation_routes(app, team_reservations)
+    app.state.team_reservations = team_reservations
     register_terminal_routes(app,hosts,ssh,store,sudo)
     register_port_forwarding(app,store,ssh,hosts)
     register_ssh_tunnels(app,store,ssh,hosts,ssh_passwords,sudo=sudo,on_result=state_changes.publish)
@@ -672,6 +682,8 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
                 public_host = {key: value for key, value in host.items()
                                if key not in ('ssh_accounts', 'ssh_default_account_id', 'ssh_interactive_account_id',
                                               'sudo_identity', 'sudo_identities', 'ssh_hostname', 'wall_broadcast_enabled')}
+                if workbench:
+                    public_host['team_reservations'] = team_reservations.view(host['id'])
                 tunnels = app.state.ssh_tunnels.list(host['id'], include_port_conflict=request.headers.get('x-iwb') == '1')
                 items.append(dict(**public_host, ssh_hostname=ssh_addresses.get(host), ssh_logins=ssh_account_summary(host), collection=dict(collection_metrics.get(host['id'], {}), paused=host['id'] in paused_collections), sudo=sudo.view(host), ssh_password=ssh_passwords.view(host), ssh_tunnels=tunnels, snapshot=dict(snap, fresh=fresh, sections=sections)))
         visible_rules = []
@@ -896,6 +908,7 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
             app.state.clusters.remove_host(host_id)
         rules[:] = [r for r in rules if r['host_id'] != host_id]
         reservations.remove_host(host_id)
+        team_reservations.forget(host_id)
         ssh.close_machine_sessions(host_id)
         ssh_addresses.discard(host_id)
         probe.slow.pop(host_id, None)

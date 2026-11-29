@@ -1,0 +1,2 @@
+const e="infra-workbench:terminal-input",t="infra-workbench:terminal-targets",a="infra-workbench:terminal-pick";function i(){const n=[];return window.dispatchEvent(new CustomEvent(t,{detail:r=>n.push(...r)})),n}function o(n){const r=n.replace(/\r\n?/g,`
+`).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g,"").trimEnd();if(!r.trim()||Array.from(r).length>12e3)throw Error("请选择 12000 字以内的命令");return r}export{e as T,t as a,a as b,i as l,o as p};

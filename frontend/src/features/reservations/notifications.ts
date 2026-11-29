@@ -1,5 +1,5 @@
 type NotificationEvent={message:string;created:number;notify?:boolean};
-export type NotificationRecord=NotificationEvent&{id:number;host:string;url?:string};
+export type NotificationRecord=NotificationEvent&{id:number;host:string;url?:string;reservation_id?:string|null};
 const quietSuffixes=['：SSH 连接失败','：采集已恢复','：已连接，远端采集失败','：已连接，设备解析失败'];
 const readKey='infra-workbench:notifications:read:v1';
 const actionable=(event:NotificationEvent)=>!!event.message&&!quietSuffixes.some(suffix=>event.message.endsWith(suffix));

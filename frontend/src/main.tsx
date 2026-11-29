@@ -55,6 +55,7 @@ const ServerImport=React.lazy(()=>import('./features/hosts/ServerImport'));
 import {THEMES, browserStorage, loadPreferences, savePreferences, scopedHosts, toggleHost} from './workspace/preferences';
 import {shouldNotify,type NotificationRecord} from './features/reservations/notifications';
 import {NotificationCenter,type NotificationTab} from './features/reservations/NotificationCenter';
+import {TeamReservationCell,TeamReservationDialog,TeamReservationPopup,type TeamBoard} from './features/reservations/TeamReservations';
 import {Reservations,ReservationDialog,type ReservationDraft} from './features/reservations/ReservationPanel';
 import {reservationDraft as draftFromReservation,reservationLocation,type Reservation} from './features/reservations/reservations';
 const SettingsPage=React.lazy(()=>import('./features/settings/SettingsPage'));
@@ -78,13 +79,12 @@ type ProcessContainer = {
   audit_login_user?:string|null; audit_login_uid?:number|null; host_cwd_status:string;
 };
 type Proc = {details_collected_at?:number|null;pid:number; name:string; user:string|null; memory_used:number|null; uid?:number|null; effective_uid?:number|null; parent_pid?:number|null; cwd?:string|null; host_cwd?:string|null; container?:ProcessContainer|null; executable?:string|null; command?:string|null; command_truncated?:boolean; identity_verified?:boolean; detail_status?:string; detail_source?:string; errors?:Record<string,string>};
-type Device = {id:string; display_id?:string; card_id?:string; chip_id?:string; physical_id?:string|null; kind:string; name:string; memory_total:number; memory_used:number; memory_free:number; utilization:number|null; temperature:number|null; processes:Proc[]; processes_known:boolean; health:string};
+type Device = {id:string; uuid?:string; display_id?:string; card_id?:string; chip_id?:string; physical_id?:string|null; kind:string; name:string; memory_total:number; memory_used:number; memory_free:number; utilization:number|null; temperature:number|null; processes:Proc[]; processes_known:boolean; health:string};
 type SystemMetrics = {cpu_percent:number|null;cpu_cores:number|null;memory:{memory_total:number;memory_used:number;memory_available:number}|null};
 type SudoSettings = {enabled:boolean;password_saved:boolean|null;credential_error?:string;password_in_memory:boolean;can_remember:boolean;status:string;message:string;ssh_password_saved?:boolean|null};
-type Host = SSHLoginHost & {collection?:Collection; alias?:string; ssh_hostname?:string|null; user:string|null; port:number|null; manual:boolean; auth:string; sudo?:SudoSettings; ssh_tunnels?:TunnelRule[]; ssh_password?:{password_saved:boolean|null;can_remember:boolean;error?:string|null}; snapshot:{status:string; fresh:boolean; collected_at:number|null; error?:string; error_stage?:string; sections?:Record<string,{fresh:boolean;collected_at:number|null}>; system?:SystemMetrics|null; devices:Device[]}};
+type Host = SSHLoginHost & {team_reservations?:TeamBoard; collection?:Collection; alias?:string; ssh_hostname?:string|null; user:string|null; port:number|null; manual:boolean; auth:string; sudo?:SudoSettings; ssh_tunnels?:TunnelRule[]; ssh_password?:{password_saved:boolean|null;can_remember:boolean;error?:string|null}; snapshot:{status:string; fresh:boolean; collected_at:number|null; error?:string; error_stage?:string; sections?:Record<string,{fresh:boolean;collected_at:number|null}>; system?:SystemMetrics|null; devices:Device[]}};
 type Rule = {id:string; host_id:string; devices:string[]; minimum_gib:number; port:number; status?:string};
-type Event = {id:number; created:number; host:string; message:string; notify?:boolean; url?:string};
-type State = {refresh_interval_seconds?:number;hosts:Host[]; rules:Rule[]; reservations:Reservation[]; reservation_modes?:string[];group_reservations?:{id:string;status:string;candidate_host_ids:string[]}[]; events:Event[]; wall_broadcasts?:WallBroadcast[];wall_broadcast_settings?:WallBroadcastSettings; server_time:number};
+type State = {refresh_interval_seconds?:number;hosts:Host[]; rules:Rule[]; reservations:Reservation[]; reservation_modes?:string[];group_reservations?:{id:string;status:string;candidate_host_ids:string[]}[]; events:NotificationRecord[]; wall_broadcasts?:WallBroadcast[];wall_broadcast_settings?:WallBroadcastSettings; server_time:number};
 const gib=(n:number|null|undefined)=>n==null?'—':(n/1024**3).toFixed(1);
 const clock=(n:number)=>new Date(n*1000).toLocaleTimeString(dateLocale(),{hour12:false});
 const displayId=(d:Device|undefined)=>d?.display_id??d?.id??ui("已失效");
@@ -106,14 +106,17 @@ const BROWSER_NOTIFICATIONS_KEY='workspace:browser-notifications:v1';
 const browserPermissionGranted=()=>!isDemo&&'Notification' in window&&Notification.permission==='granted';
 const canSendBrowserNotifications=()=>browserPermissionGranted()&&workspaceStorage.getItem(BROWSER_NOTIFICATIONS_KEY)==='true';
 
-async function showBrowserNotifications(events:NotificationRecord[]){
+async function showBrowserNotifications(events:NotificationRecord[],native:boolean,showInPage:(event:NotificationRecord)=>void){
   if(!events.length)return;
   try{
     const {ids}=await api('/notifications/browser-claim','POST',{ids:events.map(event=>event.id)});
-    if(!canSendBrowserNotifications())return;
     const claimed=new Set<number>(ids);
     for(const event of events){
       if(!claimed.has(event.id))continue;
+      if(!native||!canSendBrowserNotifications()){
+        if(event.reservation_id?.startsWith('team-'))showInPage(event);
+        continue;
+      }
       const notification=new Notification('Infra Workbench',{
         body:event.message,tag:String(event.id),
         icon:new URL('../../backend/assets/workbench.png',import.meta.url).href,
@@ -133,8 +136,12 @@ const MachineView=React.memo(function MachineView({render}:{dependencies:unknown
 
 function App(){
   const locale=useLocale();
+  const [teamHostId,setTeamHostId]=useState<string|null>(null);
+  const [teamNotices,setTeamNotices]=useState<NotificationRecord[]>([]);
+  const [dismissTeamNotice]=useState(()=>(id:number)=>setTeamNotices(old=>old.filter(event=>event.id!==id)));
   const [aliasHost,setAliasHost]=useState<Host|null>(null);
   const [state,setState]=useState<State>({hosts:[],rules:[],reservations:[],events:[],server_time:0});
+  const teamHost=state.hosts.find(host=>host.id===teamHostId);
   const broadcast=isDemo?undefined:state.wall_broadcasts?.[0];
   const [reservationDraft,setReservationDraft]=useState<ReservationDraft|null>(null);
   const [groupDraft,setGroupDraft]=useState<GroupDraft|null>(null);
@@ -269,8 +276,13 @@ function App(){
       const next:State=await api('/state','GET',undefined,controller.signal);if(controller.signal.aborted)return;setState(old=>reuseStateSnapshot(old,{...next,reservations:next.reservations??[]}));setError('');
       const previousEvent=lastEvent.current;
       lastEvent.current=next.events[0]?.id??lastEvent.current??0;
-      if(previousEvent!==null&&canSendBrowserNotifications())
-        void showBrowserNotifications(next.events.filter(event=>event.id>previousEvent&&shouldNotify(event)).reverse());
+      if(previousEvent!==null&&!isDemo){
+        const native=canSendBrowserNotifications();
+        const visible=document.visibilityState==='visible'&&document.hasFocus();
+        const fresh=next.events.filter(event=>event.id>previousEvent&&shouldNotify(event)&&
+          (native||visible&&event.reservation_id?.startsWith('team-'))).reverse();
+        void showBrowserNotifications(fresh,native,event=>setTeamNotices(old=>[...old,event]));
+      }
       return true;
     }catch{if(!controller.signal.aborted)setError(ui("本地服务未连接，请检查启动窗口。"));return false}
     finally{if(stateRequest.current===controller)stateRequest.current=null}
@@ -535,6 +547,8 @@ function App(){
       {shown.length===0&&<div className="empty"><Server size={32}/><h3>{state.hosts.length===0?ui("连接第一台机器"):scope.length===0?ui("选择要查看的机器"):ui("没有符合设备类型的机器")}</h3><p>{state.hosts.length===0?ui("从本机 SSH 配置选择，或输入主机和账号密码。"):ui("在机器列表中点击名称单选，或勾选多台机器。")}</p>{state.hosts.length===0?<button className="primary" onClick={()=>isDemo?setNotice(tr("演示模式不接入真实机器或凭据，请退出演示后配置。","The demo does not accept real machines or credentials. Exit demo to configure them.")):setAdding(true)}><Plus size={16}/>{ui("添加机器")}</button>:<button className="secondary" onClick={()=>showMachines(null)}>{ui("显示全部机器")}</button>}</div>}
       {shown.map(host=>{
         const snapshot=host.snapshot,ids=selected[host.id]||EMPTY_SELECTION;
+        const hasGPUs=snapshot.devices.some(device=>device.kind==='GPU')||host.team_reservations?.status==='ready';
+        const teamClock=host.team_reservations?.items?.length?Math.floor(state.server_time/60):0;
         const sshAddress=host.ssh_hostname??(host.manual||host.alias?host.target:null);
         const logins=host.ssh_logins;
         const hasDefaultSSHAccount=!logins||logins.accounts.some(account=>account.id===logins.default_account_id);
@@ -544,9 +558,9 @@ function App(){
         const sudoLabel=sudoVerified?tr('sudo 已验证','sudo verified'):'sudo';
         const SudoIcon=sudoVerified?ShieldCheck:Shield;
         const openSudo=()=>isDemo?setNotice(tr("演示模式不接入真实机器或凭据，请退出演示后配置。","The demo does not accept real machines or credentials. Exit demo to configure them.")):setSudoHost(host);
-        return <MachineView key={host.id} dependencies={[host,ids,filter,minimum,clear,count,port,resourceKind,busy,locale,refreshing[host.id],collectionBusy,exportingSSH]} render={()=> <section className="machine" data-tour-panel={host.id==='demo-gpu-free'?'preflight':undefined} key={host.id} aria-label={ui("机器详情 ")+host.target}>
+        return <MachineView key={host.id} dependencies={[host,ids,filter,minimum,clear,count,port,resourceKind,busy,locale,refreshing[host.id],collectionBusy,exportingSSH,teamClock]} render={()=> <section className="machine" data-tour-panel={host.id==='demo-gpu-free'?'preflight':undefined} key={host.id} aria-label={ui("机器详情 ")+host.target}>
         <div className="machine-heading"><span className="machine-icon"><Server size={20}/></span><div className="machine-name"><h3>{host.alias||host.target}<Badge tone={!host.collection?.paused&&snapshot.fresh?'green':'amber'}>{host.collection?.paused?tr('采集已暂停','Collection paused'):snapshot.fresh?ui("在线"):snapshot.status==='error'?(snapshot.sections?.system?.fresh?tr("部分采集失败","Partial collection failure"):ui("采集失败")):snapshot.status==='connecting'?ui("连接中"):ui("数据过期")}</Badge></h3>
-        <p>{machineSummary(snapshot.devices)} <span>·</span> SSH {host.auth==='password_session'?ui("密码会话"):ui("免密连接")}{sshAddress&&<> <span>·</span> {tr('SSH 地址','SSH address')} <bdi className="machine-ssh-address">{sshAddress}</bdi></>}</p></div><button data-tour={host.id==='demo-gpu-busy'?'reservation':undefined} className="ssh-open" aria-label={ui("预约 ")+host.target+ui(" 的卡")} title={ui("预约这台机器的卡")} onClick={()=>setReservationDraft({hostId:host.id,devices:ids.filter(id=>snapshot.devices.some(device=>device.id===id)),minimum})}><CalendarClock size={15}/><span>{ui("预约")}</span></button><button className="ssh-open" onClick={()=>navigate('history',[host.id])}>{tr("历史","History")}</button><button className="ssh-open" disabled={isDemo} onClick={()=>setAliasHost(host)}>{tr("别名","Alias")}</button><VSCodeButton host={host} disabled={isDemo}/><SSHTunnelButton host={host}/><button data-tour={host.id==='demo-gpu-busy'?'services':undefined} className="ssh-open" onClick={()=>setServiceHost(host)}>{tr("服务","Services")}</button><div className="ssh-account-tool">
+        <p>{machineSummary(snapshot.devices)} <span>·</span> SSH {host.auth==='password_session'?ui("密码会话"):ui("免密连接")}{sshAddress&&<> <span>·</span> {tr('SSH 地址','SSH address')} <bdi className="machine-ssh-address">{sshAddress}</bdi></>}</p></div><button data-tour={host.id==='demo-gpu-busy'?'reservation':undefined} className="ssh-open" aria-label={ui("预约 ")+host.target+ui(" 的卡")} title={ui("预约这台机器的卡")} onClick={()=>setReservationDraft({hostId:host.id,devices:ids.filter(id=>snapshot.devices.some(device=>device.id===id)),minimum})}><CalendarClock size={15}/><span>{ui("预约")}</span></button>{hasGPUs&&<button className="ssh-open" onClick={()=>setTeamHostId(host.id)}><CalendarClock size={15}/><span>{tr('团队预约','Team reservations')}</span></button>}<button className="ssh-open" onClick={()=>navigate('history',[host.id])}>{tr("历史","History")}</button><button className="ssh-open" disabled={isDemo} onClick={()=>setAliasHost(host)}>{tr("别名","Alias")}</button><VSCodeButton host={host} disabled={isDemo}/><SSHTunnelButton host={host}/><button data-tour={host.id==='demo-gpu-busy'?'services':undefined} className="ssh-open" onClick={()=>setServiceHost(host)}>{tr("服务","Services")}</button><div className="ssh-account-tool">
           <button data-tour={host.id==='demo-gpu-busy'?'files':undefined} className="ssh-open" aria-label={ui("浏览 ")+host.target+ui(" 文件")} onClick={()=>openSSHWindow(host,'files')}><Database size={15}/><span>{ui("文件")}</span></button>
           {!isDemo && host.ssh_logins && host.ssh_logins.accounts.length > 1 && <button className="ssh-open" aria-label={tr("选择文件账号","Choose file account")} title={tr("选择文件账号","Choose file account")} onClick={()=>setSSHAccountChoice({host,tool:'files'})}><ChevronDown size={14}/></button>}
         </div><div className="ssh-account-tool">
@@ -566,7 +580,7 @@ function App(){
         </div>
         <SystemSummary system={snapshot.system} fresh={snapshot.sections?.system?.fresh??snapshot.fresh} collectedAt={snapshot.sections?.system?.collected_at??snapshot.collected_at}/>
         {snapshot.error&&<div className="connection-error"><p>{snapshot.error_stage==='parse'?ui("SSH 已连接 · 设备信息解析失败："):snapshot.error_stage==='probe'?ui("SSH 已连接 · 远端采集失败："):''}{snapshot.error}</p>{snapshot.error_stage==='connection'?<button className="text-button" onClick={()=>isDemo?setNotice(tr("演示模式不接入真实机器或凭据，请退出演示后配置。","The demo does not accept real machines or credentials. Exit demo to configure them.")):setAdding(true)}>{ui("检查连接凭据 ")}<ArrowUpRight size={13}/></button>:<button className="text-button" disabled={host.collection?.paused||refreshing[host.id]==='running'||refreshing[host.id]==='waiting'} onClick={()=>refreshHost(host)}>{ui("重试采集 ")}<RefreshCw size={13}/></button>}</div>}
-        {snapshot.devices.length>0&&<div className="device-table-scroll"><table className="device-table"><thead><tr><th>{ui("选择")}</th><th>{ui("设备")}</th><th>{ui("状态")}</th><th>{ui("显存已用 / 总量")}</th><th>{ui("计算利用率")}</th><th>{ui("温度")}</th><th>{ui("占用用户 / PID")}</th></tr></thead><tbody>
+        {snapshot.devices.length>0&&<div className="device-table-scroll"><table className="device-table"><thead><tr><th>{ui("选择")}</th><th>{ui("设备")}</th><th>{ui("状态")}</th><th>{ui("显存已用 / 总量")}</th><th>{ui("计算利用率")}</th><th>{ui("温度")}</th><th>{ui("占用用户 / PID")}</th>{hasGPUs&&<th>{tr('团队预约','Team reservations')}</th>}</tr></thead><tbody>
           {snapshot.devices.filter(d=>filter==='全部'||d.kind===filter).map(d=>{const suitable=snapshot.fresh&&isEligible(d,minimum,clear),occupied=d.processes.length>0;
             return <tr key={d.id} className={!snapshot.fresh?'stale':''} onClick={()=>inspect(host,d)}>
               <td onClick={e=>e.stopPropagation()}><input type="checkbox" aria-label={ui("选择 ")+host.target+ui(" 设备 ")+displayId(d)} checked={ids.includes(d.id)} onChange={()=>toggle(host.id,d.id)}/></td>
@@ -574,6 +588,7 @@ function App(){
               <td><span className={'device-pill '+(!snapshot.fresh?'muted':d.health==='Alarm'?'danger':occupied?'amber':suitable?'green':'muted')}><i/>{!snapshot.fresh?ui("信息过期"):d.health==='Alarm'?ui("设备异常"):!d.processes_known?ui("进程未知"):occupied?ui("进程占用"):suitable?ui("满足条件"):ui("显存不足")}</span>{d.health==='Warning'&&<span className="health-warning" title={ui("仅提示，不影响资源推荐")}>Warning</span>}</td>
               <td className="memory-cell"><span>{gib(d.memory_used)} <small>/ {gib(d.memory_total)} GiB</small></span><div className={'meter '+(occupied?'busy-meter':'')}><i style={{width:Math.min(100,d.memory_used/d.memory_total*100)+'%'}}/></div></td>
               <td className="numeric">{d.utilization??'—'}<small>%</small></td><td className="numeric">{d.temperature??'—'}<small>°C</small></td><td><button className="process-link process-summary" aria-label={host.target+ui(" 设备 ")+displayId(d)+ui(" 占用进程")} onClick={e=>{e.stopPropagation();inspect(host,d)}}><span><strong>{d.processes.length?[...new Set(d.processes.map(p=>p.user||ui("用户未知")))].join(', '):d.processes_known?ui("无计算进程"):ui("未知 ")}</strong>{d.processes.length>0&&<small>PID {d.processes.slice(0,3).map(p=>p.pid).join(', ')}{d.processes.length>3?'…':''} · {d.processes.length} {ui(" 个")}</small>}</span><ChevronRight size={12}/></button></td>
+              {hasGPUs&&<td><TeamReservationCell board={host.team_reservations} device={d} now={state.server_time}/></td>}
             </tr>})}
         </tbody></table></div>}
         <div className="machine-footer"><span><i className={'dot '+(!snapshot.fresh?'muted-dot':'')}/>{snapshot.collected_at?ui("最近采集 ")+clock(snapshot.collected_at):ui("尚未采集")}{snapshot.fresh&&matches(host).length>=count&&<em>{ui("符合当前资源需求")}</em>}</span><div className="machine-ssh-actions">
@@ -598,6 +613,10 @@ function App(){
     {clusterTerminal&&<TerminalBoundary close={closeClusterTerminal}><React.Suspense fallback={<div className="terminal-loading" role="status">{ui("正在加载终端…")}</div>}><ClusterTerminalWorkspace cluster={clusterTerminal.cluster} batchId={clusterTerminal.batchId} hosts={state.hosts} close={closeClusterTerminal}/></React.Suspense></TerminalBoundary>}
     <TerminalBoundary close={()=>setTerminalRequest(null)}><React.Suspense fallback={<div className="terminal-loading" role="status">{ui("正在加载终端…")}</div>}>{terminalRequest&&(isDemo?<DemoTerminal hostId={terminalRequest.host.id} close={()=>setTerminalRequest(null)} openFiles={()=>{const host=state.hosts.find(h=>h.id===terminalRequest.host.id);if(host)openSSHWindow(host,'files',undefined,'/demo')}}/>:<TerminalDock request={terminalRequest} hosts={state.hosts} onDirectory={(hostId,path,accountId)=>{const host=state.hosts.find(host=>host.id===hostId);if(host)openSSHWindow(host,'files',accountId,path)}}/>)}</React.Suspense></TerminalBoundary>
     {notice&&<div role="status" className="toast"><Check size={17}/>{notice}<button className="icon-button" aria-label={ui("关闭提示")} onClick={()=>setNotice('')}><X size={15}/></button></div>}
+    {teamNotices.length>0&&<div className="team-reservation-popups">{teamNotices.map(event=><TeamReservationPopup key={event.id} event={event} locate={()=>locateEvent(event)} dismiss={dismissTeamNotice}/>)}</div>}
+    {teamHost&&<TeamReservationDialog key={teamHost.id} host={teamHost.alias||teamHost.target} hostId={teamHost.id}
+      board={teamHost.team_reservations} devices={teamHost.snapshot.devices} selected={selected[teamHost.id]??EMPTY_SELECTION}
+      fresh={teamHost.snapshot.sections?.devices?.fresh??teamHost.snapshot.fresh} now={state.server_time} request={api} close={()=>setTeamHostId(null)} changed={load}/>}
     {aliasHost&&<HostAliasDialog host={aliasHost} close={()=>setAliasHost(null)} saved={()=>{void api("/state").then(setState).catch(e=>setNotice(e.message))}}/>}
     {adding&&<AddMachine close={()=>setAdding(false)} imported={async ids=>{setPreferences(old=>({...old,hostIds:old.hostIds===null?null:[...new Set([...old.hostIds,...ids])]}));await load()}} connected={async(message,hostId)=>{if(hostId)setPreferences(old=>({...old,hostIds:old.hostIds===null?null:[...new Set([...old.hostIds,hostId])]}));setNotice(message);setAdding(false);await load()}}/>}
     {reservationDraft&&<ReservationDialog countEnabled={state.reservation_modes?.includes('count')} hosts={state.hosts} draft={reservationDraft} close={()=>setReservationDraft(null)} openSettings={()=>{setReservationDraft(null);navigate('settings')}} save={async(body)=>{await api(reservationDraft.editingId?'/reservations/'+encodeURIComponent(reservationDraft.editingId):'/reservations',reservationDraft.editingId?'PATCH':'POST',body);await load();setNotice(reservationDraft.editingId?ui("预约已更新，按新条件重新计时。"):ui("预约已保存；所选设备连续空闲后会提醒一次。"))}}/>}
