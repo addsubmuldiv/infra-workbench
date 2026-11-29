@@ -7,7 +7,6 @@ import time
 from datetime import datetime
 from pathlib import PurePosixPath
 
-from asyncssh import Error as SSHError
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -92,6 +91,8 @@ class TeamReservations:
         return {'status': 'discovering', 'items': [], **current, 'path': self.path(host_id)}
 
     async def remote(self, host, action, **fields):
+        from asyncssh import Error as SSHError
+
         path = self.path(host['id']).rstrip('/')
         command = json.dumps(dict(fields, path=path, action=action), ensure_ascii=True)
         try:
