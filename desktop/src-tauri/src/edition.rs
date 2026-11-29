@@ -175,7 +175,7 @@ mod windows {
             .creation_flags(0x08000000)
             .spawn().map_err(|_| "desktop_switch_launch_failed")?;
         let mut signal = handoff.stdin.take().ok_or("desktop_switch_launch_failed")?;
-        updater::stop_owned_runtime(None)?;
+        updater::stop_owned_runtime(updater::RuntimeShutdown::SwitchEdition)?;
         if signal.write_all(b"1").is_err() {
             let _ = updater::recover_runtime();
             return Err("desktop_switch_launch_failed".into());

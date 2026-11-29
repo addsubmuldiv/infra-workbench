@@ -56,7 +56,39 @@ test('unsafe work blocks installation after capability probe',async()=>{
  const calls=[];const updater=createDesktopUpdater(async command=>{calls.push(command);return snapshot()},()=>false);await updater.run('install');assert.deepEqual(calls,['desktop_update_status']);assert.equal(updater.getSnapshot().error,'restart_blocked');
  const target=new EventTarget();assert.equal(canRestartForUpdate(target,()=>false),true);target.addEventListener('beforeunload',event=>event.preventDefault());assert.equal(canRestartForUpdate(target,()=>false),false);assert.equal(canRestartForUpdate(new EventTarget(),()=>true),false);
 });
-test('progress status remains available while a download command is pending',async()=>{
- let finish;const updater=createDesktopUpdater(command=>command.endsWith('download')?new Promise(resolve=>{finish=resolve}):Promise.resolve(snapshot('downloading')));
- const work=updater.run('download');await tick();await updater.run('status');assert.equal(updater.getSnapshot().downloaded_bytes,50);finish(snapshot('downloaded'));await work;assert.equal(updater.getSnapshot().phase,'downloaded');
+test('one update action follows native download and installation progress',async()=>{
+ const calls=[];
+ let phase='downloading';
+ let finish;
+ const updater=createDesktopUpdater(command=>{
+  calls.push(command);
+  return command.endsWith('download')?new Promise(resolve=>{finish=resolve}):Promise.resolve(snapshot(phase));
+ });
+ const work=updater.run('download');
+ await tick();
+ await updater.run('status');
+ assert.equal(updater.getSnapshot().downloaded_bytes,50);
+ phase='installing';
+ await updater.run('status');
+ assert.equal(updater.getSnapshot().phase,'installing');
+ assert.equal(updater.run('download'),work);
+ assert.deepEqual(calls,['desktop_update_status','desktop_update_download','desktop_update_status','desktop_update_status']);
+ finish(snapshot('installing'));
+ await work;
+});
+test('an installation blocked by the native safety check can retry without downloading again',async()=>{
+ const calls=[];
+ const updater=createDesktopUpdater(async command=>{
+  calls.push(command);
+  if(command.endsWith('download'))return {...snapshot('downloaded'),error:'restart_blocked'};
+  if(command.endsWith('install'))return snapshot('installing');
+  return snapshot('available');
+ });
+ await updater.run('download');
+ assert.equal(updater.getSnapshot().phase,'downloaded');
+ assert.equal(updater.getSnapshot().error,'restart_blocked');
+ await updater.run('install');
+ assert.equal(updater.getSnapshot().phase,'installing');
+ assert.equal(updater.getSnapshot().error,null);
+ assert.deepEqual(calls,['desktop_update_status','desktop_update_download','desktop_update_install']);
 });

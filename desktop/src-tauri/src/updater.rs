@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::PathBuf, sync::Mutex, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, WebviewWindow};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -12,7 +12,7 @@ pub struct Status {
     supported: bool, current_version: String, phase: String, available_version: Option<String>,
     notes: Option<String>, downloaded_bytes: u64, total_bytes: Option<u64>, last_checked: Option<u64>, error: Option<String>,
 }
-struct Inner { status: Status, update: Option<Update>, bytes: Option<Vec<u8>>, safety: HashMap<String, Option<bool>>, switching: bool }
+struct Inner { status: Status, update: Option<Update>, bytes: Option<Arc<Vec<u8>>>, safety: HashMap<String, Option<bool>>, switching: bool }
 pub struct UpdaterState(Mutex<Inner>);
 impl Default for UpdaterState {
     fn default() -> Self {
@@ -100,10 +100,19 @@ pub async fn desktop_update_download(window: WebviewWindow) -> Result<Status,Str
     let update={ let state=app.state::<UpdaterState>(); let mut inner=state.0.lock().unwrap();
         begin_inner(&mut inner,"downloading")?; inner.update.clone().unwrap() };
     let progress=app.clone();
-    match update.download(move |chunk,total| { let state=progress.state::<UpdaterState>(); let mut inner=state.0.lock().unwrap(); inner.status.downloaded_bytes+=chunk as u64; inner.status.total_bytes=total; }, ||{}).await {
-        Err(error)=>Ok(fail(&app,format!("下载或签名验证失败：{error}"))),
-        Ok(bytes)=>{ let state=app.state::<UpdaterState>(); let mut inner=state.0.lock().unwrap(); inner.bytes=Some(bytes); inner.status.phase="downloaded".into(); Ok(inner.status.clone()) }
+    let bytes = match update.download(move |chunk,total| { let state=progress.state::<UpdaterState>(); let mut inner=state.0.lock().unwrap(); inner.status.downloaded_bytes+=chunk as u64; inner.status.total_bytes=total; }, ||{}).await {
+        Ok(bytes) => Arc::new(bytes),
+        Err(error) => return Ok(fail(&app, format!("下载或签名验证失败：{error}"))),
+    };
+    {
+        let _window_gate = WINDOW_GATE.lock().unwrap();
+        let state = app.state::<UpdaterState>();
+        let mut inner = state.0.lock().unwrap();
+        // Keep the verified package for a retry if a safety check blocks installation.
+        inner.bytes = Some(Arc::clone(&bytes));
+        inner.status.phase = "installing".into();
     }
+    Ok(install_verified_update(app, update, bytes, RuntimeShutdown::Update).await)
 }
 #[tauri::command]
 pub fn desktop_update_safety_response(window: WebviewWindow, nonce: String, safe: bool) -> Result<(),String> {
@@ -129,7 +138,7 @@ pub(crate) fn safe_views(app: &tauri::AppHandle, switching: bool) -> Result<(),S
     loop {
         { let state=app.state::<UpdaterState>(); let inner=state.0.lock().unwrap();
             if inner.safety.values().any(|v|*v==Some(false)) {
-                return Err(if switching {"desktop_switch_unsaved"} else {"请先保存所有窗口的文件、关闭活动终端并等待工作区写入完成"}.into());
+                return Err(if switching {"desktop_switch_unsaved"} else {"restart_blocked"}.into());
             }
             if inner.safety.values().all(|v|*v==Some(true)) { return Ok(()); }
         }
@@ -218,8 +227,18 @@ fn force_stop_runtime(process: &OwnedProcess, path: &std::path::Path, receipt: &
     }
     Err("update_force_timeout".into())
 }
-pub(crate) fn stop_owned_runtime(english: Option<bool>) -> Result<(),String> {
-    let switching = english.is_none();
+pub(crate) enum RuntimeShutdown {
+    SwitchEdition,
+    Update,
+    UpdateWithForcePrompt { english: bool },
+}
+
+pub(crate) fn stop_owned_runtime(shutdown: RuntimeShutdown) -> Result<(),String> {
+    let (switching, force_prompt_language) = match shutdown {
+        RuntimeShutdown::SwitchEdition => (true, None),
+        RuntimeShutdown::Update => (false, None),
+        RuntimeShutdown::UpdateWithForcePrompt { english } => (false, Some(english)),
+    };
     let source = if switching { super::runtime_source_root() } else { None };
     let path=super::runtime_data_directory(source.as_deref()).ok_or("update_shutdown_identity")?.join("desktop-update-control.json");
     let receipt: Receipt = std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -236,7 +255,7 @@ pub(crate) fn stop_owned_runtime(english: Option<bool>) -> Result<(),String> {
         expected
     };
     if receipt.token.len()<32 || receipt.instance.is_empty() { return Err("update_shutdown_identity".into()); }
-    #[cfg(windows)] let process=OwnedProcess::open(receipt.pid,&expected,!switching).map_err(|_|"update_shutdown_identity")?;
+    #[cfg(windows)] let process=OwnedProcess::open(receipt.pid,&expected,force_prompt_language.is_some()).map_err(|_|"update_shutdown_identity")?;
     #[cfg(not(windows))] return Err("当前平台暂不支持安全停止后台，请使用安装包更新".into());
     #[cfg(windows)] {
         let client=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(5)).build().map_err(|e|e.to_string())?;
@@ -266,7 +285,7 @@ pub(crate) fn stop_owned_runtime(english: Option<bool>) -> Result<(),String> {
                 _ => "update_shutdown_failed",
             };
             if reason != "update_shutdown_busy" || Instant::now() >= retry_deadline {
-                let Some(english) = english else { return Err(reason.into()); };
+                let Some(english) = force_prompt_language else { return Err(reason.into()); };
                 let explanation = match (reason, english) {
                     ("update_shutdown_busy", true) => "The background service still has operations in progress.",
                     ("update_shutdown_busy", false) => "后台仍有操作正在进行。",
@@ -298,13 +317,13 @@ pub(crate) fn stop_owned_runtime(english: Option<bool>) -> Result<(),String> {
                         Err(error)=>Err(format!("已取消安装；后台恢复失败：{error}")),
                     };
                 }
-                let explanation = if english.unwrap_or(false) {
+                let explanation = if force_prompt_language.unwrap_or(false) {
                     "The background service did not exit within 60 seconds."
                 } else {
                     "后台在 60 秒内未退出。"
                 };
                 let mut force_error = None;
-                if !process.exited() && english.is_some_and(|english| confirm_force_stop(explanation, english)) {
+                if !process.exited() && force_prompt_language.is_some_and(|english| confirm_force_stop(explanation, english)) {
                     match force_stop_runtime(&process, &path, &receipt) {
                         Ok(()) => return Ok(()),
                         Err(error) => force_error = Some(error),
@@ -339,13 +358,16 @@ pub async fn desktop_update_install(window: WebviewWindow, english: Option<bool>
     let (update,bytes)={ let _window_gate=WINDOW_GATE.lock().unwrap();
         let state=app.state::<UpdaterState>(); let mut inner=state.0.lock().unwrap();
         begin_inner(&mut inner,"installing")?; (inner.update.clone().unwrap(),inner.bytes.clone().unwrap()) };
+    let shutdown = RuntimeShutdown::UpdateWithForcePrompt { english: english.unwrap_or(false) };
+    Ok(install_verified_update(app, update, bytes, shutdown).await)
+}
+
+async fn install_verified_update(app: tauri::AppHandle, update: Update, bytes: Arc<Vec<u8>>, shutdown: RuntimeShutdown) -> Status {
     let worker=app.clone();
     let result=tauri::async_runtime::spawn_blocking(move || -> Result<(),String> {
-        let confirmed=rfd::MessageDialog::new().set_title("安装桌面更新").set_description(format!("即将安装桌面版本 {}。更新将关闭所有工作台窗口并重启应用。请先保存文件、关闭终端并等待写入完成。是否继续？",update.version)).set_buttons(rfd::MessageButtons::YesNo).show();
-        if confirmed!=rfd::MessageDialogResult::Yes {return Err("已取消安装".into());}
         safe_views(&worker, false)?;
-        stop_owned_runtime(Some(english.unwrap_or(false)))?;
-        if let Err(error)=update.install(bytes) {
+        stop_owned_runtime(shutdown)?;
+        if let Err(error)=update.install(bytes.as_slice()) {
             return match recover_runtime() {
                 Ok(())=>Err(format!("安装失败，后台已恢复：{error}")),
                 Err(recovery)=>Err(format!("安装失败：{error}；后台恢复失败：{recovery}")),
@@ -353,7 +375,13 @@ pub async fn desktop_update_install(window: WebviewWindow, english: Option<bool>
         }
         Ok(())
     }).await.map_err(|e|e.to_string());
-    match result { Ok(Ok(()))=>Ok(snapshot(&app)), other=>{release_views(&app); Ok(fail(&app,match other {Ok(Err(e))|Err(e)=>e,_=>unreachable!()}))} }
+    match result {
+        Ok(Ok(())) => snapshot(&app),
+        Ok(Err(error)) | Err(error) => {
+            release_views(&app);
+            fail(&app, error)
+        }
+    }
 }
 #[cfg(test)] mod tests {
     use super::*;
@@ -369,7 +397,7 @@ pub async fn desktop_update_install(window: WebviewWindow, english: Option<bool>
     }
     #[test] fn fresh_check_discards_previous_download_even_when_it_later_fails() {
         let state=UpdaterState::default(); let mut inner=state.0.lock().unwrap();
-        inner.status.supported=true; inner.bytes=Some(vec![1,2]); inner.status.available_version=Some("99.0.0".into()); inner.status.phase="error".into();
+        inner.status.supported=true; inner.bytes=Some(Arc::new(vec![1,2])); inner.status.available_version=Some("99.0.0".into()); inner.status.phase="error".into();
         begin_inner(&mut inner,"checking").unwrap();
         assert!(inner.bytes.is_none()); assert!(inner.update.is_none()); assert!(inner.status.available_version.is_none());
         inner.status.phase="error".into(); assert!(begin_inner(&mut inner,"installing").is_err());

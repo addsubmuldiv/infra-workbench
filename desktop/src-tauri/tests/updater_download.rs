@@ -102,10 +102,11 @@ fn signed_download_accepts_newer_release_and_rejects_tampering() {
 }
 
 #[test]
-fn production_update_transport_remains_https_and_signed() {
+fn production_updates_are_https_signed_and_silent() {
     let config:serde_json::Value=serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
     let updater=&config["plugins"]["updater"];
     assert_eq!(updater["endpoints"],serde_json::json!(["https://github.com/addsubmuldiv/infra-workbench/releases/latest/download/latest.json"]));
     assert_eq!(updater["requireSignedVersion"],true);
     assert_ne!(updater["dangerousInsecureTransportProtocol"],true);
+    assert_eq!(updater["windows"]["installMode"],"quiet");
 }
