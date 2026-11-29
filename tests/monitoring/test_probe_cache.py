@@ -172,3 +172,68 @@ def test_probe_payload_statistics_and_safe_detail_reuse():
         out=(await cache.run(ssh,dict(host,target='second')))[1]
         assert ' True ' in ssh.calls[-1][0]
     asyncio.run(scenario())
+
+
+def test_gpu_team_board_uses_same_remote_probe_and_cache(tmp_path):
+    import os
+    import shlex
+    import subprocess
+    import sys
+    import time
+
+    import pytest
+    from backend.monitoring.probe_cache import parse_probe_output
+    from backend.paths import PROBES_DIR
+
+    if os.name != 'posix':
+        pytest.skip('the remote probe requires Unix APIs')
+
+    board_dir = tmp_path / "team's shared folder"
+    board_dir.mkdir()
+    now = time.time()
+    (board_dir / 'reservations.json').write_text(json.dumps({
+        'version': 1, 'id': 'a'*32, 'seq': 1,
+        'items': [{'id': 'b'*32, 'owner': 'alice IWB_JSON:', 'devices': {'GPU-00000000': '0'},
+                   'start_at': now, 'end_at': now+3600, 'created_at': now, 'seq': 1}],
+    }))
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    gpu = bin_dir / 'nvidia-smi'
+    gpu.write_text("""#!/bin/sh
+case "$1" in
+    --query-gpu=*) printf '%s\\n' '0,GPU-00000000,Fixture,8192,0,0,31' ;;
+esac
+""")
+    gpu.chmod(0o700)
+
+    class SSH:
+        def __init__(self):
+            self.commands = []
+
+        async def run(self, host, command, source=None):
+            self.commands.append(command)
+            argv = shlex.split(command, comments=True)
+            assert argv[0] == 'python3'
+            process = subprocess.run([sys.executable, *argv[1:]], input=source or '', text=True,
+                                     capture_output=True, timeout=8,
+                                     env=dict(os.environ, HOME=str(tmp_path), PATH=str(bin_dir)))
+            return process.returncode, process.stdout, process.stderr
+
+    async def run():
+        ssh = SSH()
+        cache = ProbeCache((PROBES_DIR/'remote_probe.py').read_text(encoding='utf-8'),
+                           team_source=(PROBES_DIR/'team_reservations.py').read_text(encoding='utf-8'))
+        args = (ssh, {'id': 'a'})
+        for _ in range(2):
+            code, out, error = await cache.run(*args, team_path=str(board_dir))
+            assert code == 0, error
+            result = parse_probe_output('login banner '+out)
+            assert result['metrics']['code'] == 0
+            assert result['team_reservations']['items'][0]['owner'] == 'alice IWB_JSON:'
+        assert len(ssh.commands) == 3  # First cache miss and upload, followed by one warm SSH command.
+        assert cache.stats['a']['commands'] == 1
+        _, out, _ = await cache.run(*args, team_path=str(tmp_path/'missing'))
+        assert parse_probe_output(out)['team_reservations'] == {'status': 'disabled'}
+        assert len(ssh.commands) == 4  # Switching directories reuses the cached probe.
+
+    asyncio.run(run())

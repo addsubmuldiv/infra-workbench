@@ -29,7 +29,7 @@ from .ssh.ssh_config_export import register_ssh_config_export
 from .ssh.ssh import SSHService
 from .ssh.wall_broadcasts import WallBroadcasts
 from .ssh.host_addresses import SSHHostAddresses
-from .monitoring.probe_cache import ProbeCache
+from .monitoring.probe_cache import ProbeCache, parse_probe_output
 from .monitoring.polling import FleetSchedule
 from .workspace.state_changes import StateChanges
 from .monitoring.snapshot_sections import section_views
@@ -220,7 +220,8 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
     invalid_rules = set()
     semaphore = asyncio.Semaphore(8)
     connection_lock = asyncio.Lock()
-    probe = ProbeCache((PROBES_DIR/'remote_probe.py').read_text(encoding='utf-8'))
+    probe = ProbeCache((PROBES_DIR/'remote_probe.py').read_text(encoding='utf-8'),
+                       team_source=team_reservations.probe_source)
 
     def serialize_connections(fn):
         @wraps(fn)
@@ -299,15 +300,19 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
             sections = {key: dict(value, status='error') for key, value in previous.get('sections', {}).items()}
             sections.setdefault('devices', dict(status='error', collected_at=previous.get('collected_at')))
             partial['sections'] = sections
+            team_request = team_reservations.collection_request(host_id)
+            team_result = None
             try:
-                code, out, err = await probe.run(ssh, host, force_slow=force_slow)
+                code, out, err = await probe.run(ssh, host, force_slow=force_slow,
+                                                 team_path=team_request[0] if team_request else None)
                 if code != 0:
                     stage = 'connection' if code == 255 else 'probe'
                     raise RuntimeError(err[-800:] or 'SSH 采集失败')
                 stage = 'probe'
-                if 'IWB_JSON:' not in out:
+                raw = parse_probe_output(out)
+                if raw is None:
                     raise ValueError('远端未返回有效采集结果；请检查 Python3')
-                raw = json.loads(out.split('IWB_JSON:')[-1].strip())
+                team_result = raw.get('team_reservations')
                 # Independent successful sections survive a device/driver parse failure.
                 for name in ('system', 'ports'):
                     value = raw.get(name)
@@ -405,6 +410,11 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
                     store.event(host_id, host['target']+('：SSH 连接失败' if stage == 'connection' else '：已连接，设备解析失败' if stage == 'parse' else '：已连接，远端采集失败'))
                 return snapshots[host_id]
             finally:
+                if host_id not in paused_collections:
+                    try:
+                        team_reservations.observe_collection(host, team_request, team_result)
+                    except Exception:
+                        logging.exception('Team reservation update failed host_id=%s', host_id)
                 sample = probe.stats.get(host_id, {})
                 metric.update(status='idle', duration_seconds=round(time.monotonic()-started, 4),
                               finished_at=time.time(), **sample)
@@ -476,7 +486,6 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
             mail_task = asyncio.create_task(mail.run()) if start_poll else None
             terminal_task=asyncio.create_task(app.state.terminals.watch_persistent(hosts)) if start_poll else None
             wall_task = asyncio.create_task(wall.watch()) if start_poll else None
-            team_task = asyncio.create_task(team_reservations.watch()) if start_poll else None
             async def expire_group_reservations():
                 while True:
                     try:
@@ -518,10 +527,6 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
             if terminal_task:
                 terminal_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):await terminal_task
-            if team_task:
-                team_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await team_task
             if wall_task:
                 wall_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -973,9 +978,11 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
 
     @app.put('/api/hosts/{host_id}/collection')
     async def set_collection(host_id: str, body: CollectionSettings):
-        find(host_id)
+        host = find(host_id)
         if body.paused:
-            paused_collections.add(host_id)
+            if host_id not in paused_collections:
+                paused_collections.add(host_id)
+                team_reservations.pause_collection(host)
         else:
             paused_collections.discard(host_id)
         state_changes.publish()

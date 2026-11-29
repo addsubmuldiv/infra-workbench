@@ -57,11 +57,6 @@ def test_probe_creates_public_board_and_serializes_overlapping_bookings(tmp_path
 
 
 def test_sync_deduplicates_restarts_and_ignores_own_and_existing_bookings(tmp_path):
-    class SSH:
-        async def run(self, host, command, source, *, timeout):
-            assert json.loads(source)['path'] == DEFAULT_PATH.rstrip('/')
-            return 0, 'IWB_TEAM:' + json.dumps(result), ''
-
     def booking(seq, owner):
         return {'id': f'{seq:032x}', 'owner': owner, 'seq': seq, 'start_at': now-10,
                 'end_at': now+3600, 'created_at': now-10, 'devices': {GPU: '0'}}
@@ -73,14 +68,16 @@ def test_sync_deduplicates_restarts_and_ignores_own_and_existing_bookings(tmp_pa
     database = tmp_path/'store.db'
     store = Store(database)
     snapshots = {'sample': {'devices': [{'id': '0', 'uuid': GPU}]}}
-    service = TeamReservations(store, [host], snapshots, SSH(), lambda: None, lambda: 30)
-    asyncio.run(service.sync(host))
+    service = TeamReservations(store, [host], snapshots, object(), lambda: None, lambda: 30)
+    sample = service.collection_request('sample')
+    assert sample[0] == DEFAULT_PATH.rstrip('/')
+    service.observe_collection(host, sample, result)
     assert store.events() == []
 
     result['items'].extend([booking(2, 'alice'), booking(3, 'bob')])
     result['seq'] = 3
     for _ in range(3):
-        asyncio.run(service.sync(host))
+        service.observe_collection(host, sample, result)
 
     events = store.events()
     assert len(events) == 1
@@ -89,8 +86,8 @@ def test_sync_deduplicates_restarts_and_ignores_own_and_existing_bookings(tmp_pa
 
     store.db.close()
     reopened = Store(database)
-    restarted = TeamReservations(reopened, [host], snapshots, SSH(), lambda: None, lambda: 30)
-    asyncio.run(restarted.sync(host))
+    restarted = TeamReservations(reopened, [host], snapshots, object(), lambda: None, lambda: 30)
+    restarted.observe_collection(host, restarted.collection_request('sample'), result)
     assert reopened.events() == events
     reopened.db.close()
 
@@ -114,7 +111,10 @@ def test_scope_stale_devices_and_custom_path(tmp_path):
     finally:
         REQUEST_HOST_SCOPE.reset(token)
 
+    old_sample = service.collection_request('sample')
     view = asyncio.run(service.configure('sample', '/shared/my team'))
+    service.observe_collection(host, old_sample, {'status': 'permission'})
+    assert service.view('sample') == view
     assert view['path'] == '/shared/my team/'
     assert view['status'] == 'disabled'
     again = TeamReservations(store, [host], {}, SSH(), lambda: None, lambda: 30)

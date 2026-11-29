@@ -106,3 +106,51 @@ def test_collection_diagnostics_measure_payload_and_shared_refresh(tmp_path):
         assert metric['response_bytes']==len('synthetic failure'.encode())
         assert metric['request_bytes']==len(calls[0].encode())
         assert 'collection' not in host['snapshot']
+
+
+def test_gpu_refresh_discovers_team_bookings_and_notifies_once(tmp_path):
+    import time
+
+    app = create_app(tmp_path, start_poll=False)
+    app.state.hosts.append(dict(id='a', target='example', auth='key'))
+    uuid = 'GPU-00000000-0000-0000-0000-000000000001'
+    raw = dict(kind='GPU',
+               metrics=dict(code=0, out=f'0,{uuid},Fixture,8192,0,0,31', error=''),
+               processes=dict(code=0, out='', error=''),
+               users=dict(code=0, out='', error=''),
+               ports=dict(code=0, out='', error=''),
+               team_reservations={'status': 'disabled'})
+    commands = []
+
+    async def run(host, command, source=None):
+        commands.append(command)
+        return 0, 'IWB_JSON:' + json.dumps(raw), ''
+
+    app.state.ssh.run = run
+    headers = {'X-IWB': '1'}
+    with TestClient(app) as client:
+        path = '/api/hosts/a/refresh'
+        assert client.post(path, headers=headers).json()['status'] == 'online'
+        assert client.get('/api/state', headers=headers).json()['hosts'][0]['team_reservations']['status'] == 'disabled'
+
+        now = time.time()
+        raw['team_reservations'] = dict(status='ready', owner='bob', board_id='b'*32, seq=1, server_time=now,
+                                        items=[dict(id='a'*32, owner='alice', seq=1, devices={uuid: '0'},
+                                                    start_at=now, end_at=now+3600, created_at=now)])
+        for _ in range(2):
+            assert client.post(path, headers=headers).json()['status'] == 'online'
+        state = client.get('/api/state', headers=headers).json()
+        assert state['hosts'][0]['team_reservations']['items'][0]['owner'] == 'alice'
+        assert len(state['events']) == 1
+        assert state['events'][0]['url'] == '#overview?host=a&device=0'
+        assert len(commands) == 3
+        assert all('--team-reservations-path /var/tmp/infra-workbench' in command for command in commands)
+
+        raw['team_reservations'] = {'status': 'permission'}
+        assert client.post(path, headers=headers).json()['status'] == 'online'
+        state = client.get('/api/state', headers=headers).json()
+        assert state['hosts'][0]['team_reservations']['status'] == 'permission'
+        client.put('/api/hosts/a/collection', headers=headers, json={'paused': True})
+        assert client.post(path, headers=headers).status_code == 409
+        assert client.get('/api/state', headers=headers).json()['hosts'][0]['team_reservations']['status'] == 'unavailable'
+        assert len(commands) == 4

@@ -7,7 +7,7 @@ import time
 # Read and hash the file before compiling: never execute a swapped cache path.
 BOOTSTRAP = '''import os,sys,stat,hashlib,tempfile
 from pathlib import Path
-digest,install,slow=sys.argv[1:]
+digest,install,slow,*options=sys.argv[1:]
 try:
     folder=Path.home()
     for part in ('.cache','infra-workbench','probes'):
@@ -36,23 +36,32 @@ try:
 except OSError:
     print('IWB_CACHE_MISS')
     sys.exit(73)
-sys.argv=['iwb-probe']+(['--fast'] if slow=='False' else [])
+sys.argv=['iwb-probe']+(['--fast'] if slow=='False' else [])+options
 exec(compile(source,str(path),'exec'),{'__name__':'__main__','__file__':str(path)})
 '''
 
 
+def parse_probe_output(output):
+    for line in reversed(output.splitlines()):
+        _, marker, payload = line.partition('IWB_JSON:')
+        if marker:
+            return json.loads(payload)
+    return None
+
+
 class ProbeCache:
-    def __init__(self, source, clock=time.monotonic):
-        self.source, self.clock = source, clock
-        self.digest = hashlib.sha256(source.encode()).hexdigest()
+    def __init__(self, source, clock=time.monotonic, *, team_source=None):
+        self.source = f'TEAM_RESERVATION_SOURCE = {team_source!r}\n' + source if team_source else source
+        self.clock = clock
+        self.digest = hashlib.sha256(self.source.encode()).hexdigest()
         self.slow = {}
         self.stats = {}
         self.details = {}
 
-    def command(self, install, slow):
-        return 'python3 -c '+shlex.quote(BOOTSTRAP)+' '+self.digest+' '+str(int(install))+' '+str(slow)+' # IWB_MONITOR'
+    def command(self, install, slow, options=''):
+        return 'python3 -c '+shlex.quote(BOOTSTRAP)+' '+self.digest+' '+str(int(install))+' '+str(slow)+options+' # IWB_MONITOR'
 
-    async def run(self, ssh, host, force_slow=False):
+    async def run(self, ssh, host, force_slow=False, *, team_path=None):
         key = host['id']
         stats = self.stats[key] = dict(request_bytes=0, response_bytes=0, commands=0)
         async def run(command, source=None):
@@ -68,15 +77,16 @@ class ProbeCache:
             identity += tuple(str(config.get(k)) for k in ('hostname','user','port','proxyjump','proxycommand','hostkeyalias'))
         cached = self.slow.get(key)
         slow = force_slow or cached is None or cached['identity'] != identity or self.clock()-cached['at'] >= 60
-        result = await run(self.command(False, slow))
+        options = ' --team-reservations-path ' + shlex.quote(team_path) if team_path else ''
+        result = await run(self.command(False, slow, options))
         if result[0] == 73 and 'IWB_CACHE_MISS' in result[1].splitlines():
-            result = await run(self.command(True, slow), self.source)
+            result = await run(self.command(True, slow, options), self.source)
             if result[0] == 73 and 'IWB_CACHE_MISS' in result[1].splitlines():
                 # Read-only homes and unusual filesystems keep working in memory.
-                result = await run('python3 -'+('' if slow else ' --fast')+' # IWB_MONITOR', self.source)
+                result = await run('python3 -'+('' if slow else ' --fast')+options+' # IWB_MONITOR', self.source)
         code, out, err = result
-        if code == 0 and 'IWB_JSON:' in out:
-            raw = json.loads(out.split('IWB_JSON:')[-1].strip())
+        raw = parse_probe_output(out) if code == 0 else None
+        if raw is not None:
             previous_cache = self.details.get(key, {})
             same_boot = bool(raw.get('boot_id') and raw['boot_id'] == previous_cache.get('boot_id'))
             previous = previous_cache.get('items', {}) if same_boot and cached and cached['identity'] == identity else {}

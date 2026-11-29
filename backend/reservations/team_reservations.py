@@ -1,7 +1,6 @@
 """Shared GPU booking discovery, validation and notification delivery."""
 import asyncio
 import json
-import logging
 import re
 import shlex
 import time
@@ -23,8 +22,6 @@ DEFAULT_PATH = '/var/tmp/infra-workbench/'
 PATHS_KEY = 'team_reservation_paths_v1'
 CURSORS_KEY = 'team_reservation_cursors_v1'
 ID = re.compile('[0-9a-f]{32}')
-POLL_SECONDS = 5
-DISCOVERY_SECONDS = 15
 
 
 class PathSetting(BaseModel):
@@ -71,12 +68,13 @@ class TeamReservations:
     def __init__(self, store, hosts, snapshots, ssh, publish, max_sample_gap):
         self.store, self.hosts, self.snapshots, self.ssh = store, hosts, snapshots, ssh
         self.publish, self.max_sample_gap = publish, max_sample_gap
-        self.command = 'python3 -I -c ' + shlex.quote((PROBES_DIR/'team_reservations.py').read_text(encoding='utf-8'))
+        self.probe_source = (PROBES_DIR/'team_reservations.py').read_text(encoding='utf-8')
+        self.command = 'python3 -I -c ' + shlex.quote(self.probe_source)
         self.paths = store.load(PATHS_KEY, {})
         self.cursors = store.load(CURSORS_KEY, {})
         self.cache = {}
         self.locks = {}
-        self.due = {}
+        self.sample_generations = {}
         self.previously_empty = set()
 
     def host(self, host_id):
@@ -142,25 +140,39 @@ class TeamReservations:
         elif result['status'] == 'disabled':
             self.previously_empty.add((host_id, self.path(host_id)))
         self.cache[host_id] = result
-        self.due[host_id] = time.monotonic() + (POLL_SECONDS if result['status'] == 'ready' else DISCOVERY_SECONDS)
         if previous != result:
             self.publish()
         return self.view(host_id)
 
-    async def sync(self, host):
-        host_id = host['id']
-        async with self.locks.setdefault(host_id, asyncio.Lock()):
-            if not any(current is host for current in self.hosts):
-                return None
-            result = await self.remote(host, 'read')
-            if any(current is host for current in self.hosts):
-                return self.remember(host, result)
+    def collection_request(self, host_id):
+        lock = self.locks.get(host_id)
+        if lock is not None and lock.locked():
             return None
+        return self.path(host_id).rstrip('/'), self.sample_generations.get(host_id)
+
+    def observe_collection(self, host, request, result):
+        host_id = host['id']
+        # A path change or a manual operation can finish while this SSH sample is in flight.
+        if request is None or request != self.collection_request(host_id):
+            return
+        if not any(current is host for current in self.hosts):
+            return
+        if result is not None:
+            self.remember(host, result)
+        elif host_id in self.cache:
+            self.remember(host, {'status': 'unavailable'})
+
+    def pause_collection(self, host):
+        host_id = host['id']
+        self.sample_generations[host_id] = object()
+        if host_id in self.cache:
+            self.remember(host, {'status': 'unavailable'})
 
     async def configure(self, host_id, value):
         path = normalize_path(value)
         async with self.locks.setdefault(host_id, asyncio.Lock()):
             host = self.host(host_id)
+            self.sample_generations[host_id] = object()
             if path != self.path(host_id):
                 paths = dict(self.paths)
                 if path == DEFAULT_PATH:
@@ -177,6 +189,7 @@ class TeamReservations:
     async def enable(self, host_id):
         async with self.locks.setdefault(host_id, asyncio.Lock()):
             host = self.host(host_id)
+            self.sample_generations[host_id] = object()
             result = await self.remote(host, 'enable')
             if result['status'] != 'ready':
                 raise failure(result['status'])
@@ -193,6 +206,7 @@ class TeamReservations:
             chosen = dict.fromkeys(booking.devices)
             if not fresh or len(chosen) != len(booking.devices) or not chosen.keys() <= inventory.keys():
                 raise HTTPException(409, tr('请刷新并选择当前机器上的有效 GPU。', 'Refresh and select valid GPUs on this machine.'))
+            self.sample_generations[host_id] = object()
             result = await self.remote(host, 'book', board_id=booking.board_id,
                                        booking={'id': booking.id, 'start_at': booking.start_at, 'end_at': booking.end_at,
                                                 'devices': {inventory[device]: device for device in chosen}})
@@ -206,36 +220,8 @@ class TeamReservations:
             self.store.save(PATHS_KEY, paths)
             self.paths = paths
         self.cache.pop(host_id, None)
-        self.due.pop(host_id, None)
+        self.sample_generations.pop(host_id, None)
         self.previously_empty = {entry for entry in self.previously_empty if entry[0] != host_id}
-
-    async def watch(self):
-        async def sync_due(host):
-            host_id = host['id']
-            try:
-                await self.sync(host)
-            except Exception:
-                logging.exception('Team reservations could not sync host_id=%s', host_id)
-                self.due[host_id] = time.monotonic() + DISCOVERY_SECONDS
-
-        jobs = {}
-        try:
-            while True:
-                for host_id, job in list(jobs.items()):
-                    if job.done():
-                        jobs.pop(host_id).result()
-                now = time.monotonic()
-                due = [host for host in self.hosts if host['id'] not in jobs and self.due.get(host['id'], 0) <= now and (
-                    host['id'] in self.paths or host['id'] in self.cache or any(
-                        device.get('kind') == 'GPU' for device in self.snapshots.get(host['id'], {}).get('devices', [])))]
-                due.sort(key=lambda host: self.due.get(host['id'], 0))
-                for host in due[:8-len(jobs)]:
-                    jobs[host['id']] = asyncio.create_task(sync_due(host))
-                await asyncio.sleep(1)
-        finally:
-            for job in jobs.values():
-                job.cancel()
-            await asyncio.gather(*jobs.values(), return_exceptions=True)
 
 
 def register_team_reservation_routes(app, service):

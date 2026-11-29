@@ -11,6 +11,7 @@ import subprocess
 import time
 from functools import lru_cache
 from pathlib import Path
+from threading import Thread
 from urllib.parse import unquote
 try:
     import pwd
@@ -370,6 +371,33 @@ def docker_names(details):
             container['name'] = names[container['id']]
 
 
+def start_team_read():
+    if '--team-reservations-path' not in sys.argv:
+        return None, {}
+    path = sys.argv[sys.argv.index('--team-reservations-path') + 1]
+    source = globals().get('TEAM_RESERVATION_SOURCE')
+    if source is None:
+        return None, {'status': 'unavailable'}
+    result = {}
+
+    def read():
+        try:
+            # ProbeCache ships this source together with the metrics probe.
+            namespace = {'__name__': 'iwb_team_reservations'}
+            exec(source, namespace)
+            result.update(namespace['main']({'action': 'read', 'path': path}))
+        except Exception:
+            result.update(status='unavailable')
+
+    worker = Thread(target=read, daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        result.update(status='unavailable')
+        return None, result
+    return worker, result
+
+
 def main():
     try:
         login_user = pwd.getpwuid(os.getuid()).pw_name if pwd else None
@@ -385,7 +413,9 @@ def main():
     except (OSError, ValueError, IndexError, AttributeError):
         process_cutoff_ticks = None
     result['process_cutoff_ticks'] = process_cutoff_ticks
+    team_reader, team_result = None, {}
     if shutil.which('nvidia-smi'):
+        team_reader, team_result = start_team_read()
         result['kind'] = 'GPU'
         result['metrics'] = run(['nvidia-smi', '--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,temperature.gpu', '--format=csv,noheader,nounits'])
         result['processes'] = run(['nvidia-smi', '--query-compute-apps=gpu_uuid,pid,process_name,used_memory', '--format=csv,noheader,nounits'])
@@ -407,6 +437,13 @@ def main():
         stamp = time.time()
         for detail in result['process_details'].values():
             detail['details_collected_at'] = stamp
+    if team_reader is not None:
+        # A slow shared filesystem must not hold up the resource snapshot.
+        team_reader.join(timeout=1)
+        if team_reader.is_alive():
+            team_result = {'status': 'unavailable'}
+    if team_result:
+        result['team_reservations'] = team_result
     print('IWB_JSON:' + json.dumps(result))
 
 
