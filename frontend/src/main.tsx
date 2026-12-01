@@ -468,6 +468,11 @@ function App(){
     setNotice(ui("已移除机器 ")+host.target);
   };
   const inspect=(host:Host,d:Device)=>{setDetail({host:host.id,device:d.id});setCheck(null)};
+  const machinesImported=async(ids:string[])=>{
+    if(ids.length)setPreferences(old=>({...old,hostIds:old.hostIds===null?null:[...new Set([...old.hostIds,...ids])]}));
+    await load();
+    if(ids.length)window.dispatchEvent(new Event('clusters-changed'));
+  };
   const pageTitle=page==='overview'?ui("算力总览"):page==='precision'?ui("训练精度对比"):page==='history'?tr('资源历史','Resource history'):page==='reservations'?tr('资源预约','Resource alerts'):page==='settings'?ui("设置"):page==='assistant'?ui("AI 助手"):ui("算力总览");
   useEffect(()=>{document.title=pageTitle+' · Infra Workbench'},[pageTitle]);
   const copyMachineName=async(name:string)=>{
@@ -618,7 +623,7 @@ function App(){
       board={teamHost.team_reservations} devices={teamHost.snapshot.devices} selected={selected[teamHost.id]??EMPTY_SELECTION}
       fresh={teamHost.snapshot.sections?.devices?.fresh??teamHost.snapshot.fresh} now={state.server_time} request={api} close={()=>setTeamHostId(null)} changed={load}/>}
     {aliasHost&&<HostAliasDialog host={aliasHost} close={()=>setAliasHost(null)} saved={()=>{void api("/state").then(setState).catch(e=>setNotice(e.message))}}/>}
-    {adding&&<AddMachine close={()=>setAdding(false)} imported={async ids=>{setPreferences(old=>({...old,hostIds:old.hostIds===null?null:[...new Set([...old.hostIds,...ids])]}));await load()}} connected={async(message,hostId)=>{if(hostId)setPreferences(old=>({...old,hostIds:old.hostIds===null?null:[...new Set([...old.hostIds,hostId])]}));setNotice(message);setAdding(false);await load()}}/>}
+    {adding&&<AddMachine close={()=>setAdding(false)} imported={machinesImported} notify={setNotice}/>}
     {reservationDraft&&<ReservationDialog countEnabled={state.reservation_modes?.includes('count')} hosts={state.hosts} draft={reservationDraft} close={()=>setReservationDraft(null)} openSettings={()=>{setReservationDraft(null);navigate('settings')}} save={async(body)=>{await api(reservationDraft.editingId?'/reservations/'+encodeURIComponent(reservationDraft.editingId):'/reservations',reservationDraft.editingId?'PATCH':'POST',body);await load();setNotice(reservationDraft.editingId?ui("预约已更新，按新条件重新计时。"):ui("预约已保存；所选设备连续空闲后会提醒一次。"))}}/>}
     {serviceHost&&state.hosts.some(h=>h.id===serviceHost.id)&&<ServicePanel host={serviceHost} close={()=>setServiceHost(null)}/>}
     {fileHost&&<RenderBoundary fallback={<RenderFailure title={tr("文件浏览器暂时无法打开","File browser could not open")} floating close={()=>setFileHost(null)}/>}><React.Suspense fallback={<p role="status">{ui("正在加载文件浏览器…")}</p>}><FileBrowser onTerminal={(hostId,cwd,accountId)=>{const host=state.hosts.find(host=>host.id===hostId);if(host)openSSHWindow(host,'terminal',accountId,cwd)}} initialPath={fileHost.path} host={fileHost.host} requestId={fileHost.requestId} hosts={state.hosts} close={()=>setFileHost(null)}/></React.Suspense></RenderBoundary>}
@@ -743,19 +748,114 @@ function SudoModal({host,close,updated,notify}:{host:Host;close:()=>void;updated
   </ModalDialog>;
 }
 
-function AddMachine({close,connected,imported}:{close:()=>void;connected:(message:string,hostId?:string)=>void;imported:(ids:string[])=>void}){
+function AddMachine({close,imported,notify}:{close:()=>void;imported:(ids:string[])=>void;notify:(message:string)=>void}){
   useLocale();
-  const [bulk,setBulk]=useState(false);
+  const [mode,setMode]=useState<'config'|'manual'|'excel'>('config');
   const [clusterId,setClusterId]=useState('');
-  const [manual,setManual]=useState(false),[aliases,setAliases]=useState<string[]>([]),[query,setQuery]=useState(''),[target,setTarget]=useState(''),[user,setUser]=useState(''),[port,setPort]=useState(22),[password,setPassword]=useState(''),[provision,setProvision]=useState(false),[canRemember,setCanRemember]=useState(false),[loading,setLoading]=useState(false),[error,setError]=useState(''),[configPath,setConfigPath]=useState('');
-  useEffect(()=>{api('/config-hosts').then(data=>{setAliases(data.aliases);setConfigPath(data.path);setCanRemember(data.can_remember_ssh_password===true)}).catch(e=>setError(e.message))},[]);
-  const connect=async(e:React.FormEvent)=>{e.preventDefault();setLoading(true);setError('');try{const result=await api('/connect','POST',{target,user:user||null,port:manual?port:null,manual,password:password||null,provision,remember_password:!!password&&canRemember,auto_sudo:true,cluster_id:clusterId||null});setPassword('');connected(result.message,result.host_id)}catch(e){setPassword('');setError(e instanceof Error?e.message:String(e))}finally{setLoading(false)}};
-  return <ModalDialog className={'modal '+(bulk?'import-modal':'')} labelledBy="add-title" onDismiss={()=>{if(!loading)close()}}><div className="modal-header"><div><div className="eyebrow">CONNECT / SSH</div><h2 id="add-title">{ui("添加机器")}</h2></div><button className="icon-button" disabled={loading} aria-label={ui("关闭添加机器")} onClick={close}><X size={20}/></button></div><div className="tabs"><button type="button" disabled={loading} className={!manual&&!bulk?'selected':''} onClick={()=>{setBulk(false);setManual(false);setTarget('');setError('')}}>{ui("从 SSH 配置选择")}</button><button type="button" disabled={loading} className={manual&&!bulk?'selected':''} onClick={()=>{setBulk(false);setManual(true);setTarget('');setError('')}}>{ui("手动添加")}</button><button type="button" disabled={loading} className={bulk?'selected':''} onClick={()=>{setBulk(true);setPassword('');setError('')}}>{ui("Excel 批量导入")}</button></div>{bulk?<RenderBoundary fallback={<RenderFailure title={tr("批量导入暂时无法打开","Bulk import could not open")}/>}><React.Suspense fallback={<p className="subtle">{ui("正在加载…")}</p>}><ServerImport onChanged={imported}/></React.Suspense></RenderBoundary>:<form onSubmit={connect}>
-    {!manual?<><p className="config-path"><Terminal size={13}/>{configPath||ui("读取 ~/.ssh/config…")}</p><div className="search-input"><Search size={16}/><input data-dialog-focus aria-label={ui("搜索 SSH 机器")} placeholder={ui("搜索已保存的机器…")} value={query} onChange={e=>setQuery(e.target.value)}/></div><div className="alias-list">{aliases.filter(a=>a.toLowerCase().includes(query.toLowerCase())).map(a=><button type="button" className={target===a?'selected':''} key={a} onClick={()=>setTarget(a)}><Server size={15}/><span>{a}</span>{target===a?<Check size={15}/>:<ChevronRight size={14}/>}</button>)}{aliases.length===0&&<p className="subtle">{ui("未找到机器，可切换到手动添加。")}</p>}</div></>:<><label className="form-label">{ui("主机地址")}<input required placeholder={ui("例如 192.168.1.10")} value={target} onChange={e=>setTarget(e.target.value.trim())}/></label><label className="form-label">{ui("SSH 端口")}<input required type="number" min="1" max="65535" value={port} onChange={e=>setPort(+e.target.value)}/></label></>}
-    <ClusterTarget value={clusterId} onChange={setClusterId} disabled={loading}/>
-    <div className="form-row"><label className="form-label">{ui("用户名 ")}{!manual&&<small>{ui("留空使用 SSH 配置")}</small>}<input required={manual} autoComplete="username" value={user} onChange={e=>setUser(e.target.value.trim())} placeholder={manual?ui("登录用户名"):ui("使用已有配置")}/></label><label className="form-label">{ui("密码 ")}<small>{ui("已有免密可留空")}</small><input type="password" autoComplete="off" value={password} onChange={e=>setPassword(e.target.value)} placeholder={canRemember?ui("连接成功后保存到系统凭据管理器"):ui("仅在本次连接时使用")}/></label></div>
-    <label className="provision-option"><input type="checkbox" checked={provision} onChange={e=>setProvision(e.target.checked)}/><div><strong>{ui("登录后自动配置免密连接")}</strong><p>{ui("生成本机专用密钥，向远端追加公钥，再验证无密码登录。需要提供本次登录密码。")}</p></div><ShieldCheck size={20}/></label>{canRemember&&password&&<div className="privacy-note"><ShieldCheck size={14}/>{tr("登录后保存 SSH 密码，并尝试配置只读进程采集。","Saves the SSH password after login and tries to set up read-only process collection.")}</div>}
-    {error&&<div role="alert" className="connection-error">{error}</div>}<div className="modal-footer"><span>{target?<><i className="dot"/>{target}</>:ui("选择一台机器开始")}</span><button className="primary" disabled={loading||!target||(provision&&!password)}>{loading?<LoaderCircle size={16} className="spin"/>:<ArrowUpRight size={16}/ >}{loading?ui("正在连接…"):ui("连接机器")}</button></div></form>}</ModalDialog>
+  const [aliases,setAliases]=useState<string[]>([]),[selectedAliases,setSelectedAliases]=useState<string[]>([]);
+  const [query,setQuery]=useState(''),[address,setAddress]=useState(''),[user,setUser]=useState(''),[port,setPort]=useState(22);
+  const [password,setPassword]=useState(''),[provision,setProvision]=useState(false),[canRemember,setCanRemember]=useState(false);
+  const [configPath,setConfigPath]=useState(''),[configError,setConfigError]=useState('');
+  const [progress,setProgress]=useState(''),[feedback,setFeedback]=useState('');
+  const loading=progress!=='';
+  const manual=mode==='manual';
+  const targets=manual?(address?[address]:[]):selectedAliases;
+  const multiple=targets.length>1;
+  const matchingAliases=aliases.filter(alias=>alias.toLowerCase().includes(query.trim().toLowerCase()));
+  const canConnect=targets.length>0&&(!provision||!!password);
+
+  useEffect(()=>{
+    api('/config-hosts').then(data=>{
+      setAliases(data.aliases);setConfigPath(data.path);setCanRemember(data.can_remember_ssh_password===true);
+    }).catch(e=>setConfigError(e.message));
+  },[]);
+
+  const changeMode=(next:typeof mode)=>{
+    if(next===mode)return;
+    setMode(next);setFeedback('');setUser('');setPassword('');setProvision(false);
+  };
+
+  const connect=async(e:React.FormEvent)=>{
+    e.preventDefault();
+    if(loading||!canConnect)return;
+    setFeedback('');
+    const options={user:user||null,port:manual?port:null,manual,password:password||null,provision,remember_password:!!password&&canRemember,auto_sudo:true,cluster_id:clusterId||null};
+    const hostIds:string[]=[];
+    const failures:{target:string;message:string}[]=[];
+    const warnings:string[]=[];
+    let message='';
+    try{
+      for(const [index,target] of targets.entries()){
+        setProgress(multiple?tr(`正在连接 ${index+1}/${targets.length} · ${target}`,`Connecting ${index+1}/${targets.length} · ${target}`):ui("正在连接…"));
+        try{
+          const result=await api('/connect','POST',{target,...options});
+          hostIds.push(result.host_id);
+          message=result.message;
+          if(result.provision_error||result.password_save_failed)warnings.push(`${target} — ${message}`);
+        }catch(error){
+          failures.push({target,message:error instanceof Error?error.message:String(error)});
+        }
+      }
+      if(hostIds.length)imported(hostIds);
+      const summary=tr(`已导入 ${hostIds.length} 台机器`,`Imported ${hostIds.length} machines`);
+      if(failures.length||(multiple&&warnings.length)){
+        if(!manual)setSelectedAliases(failures.map(failure=>failure.target));
+        const errors=failures.map(failure=>multiple?`${failure.target} — ${failure.message}`:failure.message);
+        const counts=failures.length?tr(`${summary}，${failures.length} 台连接失败。`,`${summary}. ${failures.length} failed to connect.`):summary;
+        setFeedback(multiple?[counts,...errors,...warnings].join('\n'):errors.join('\n'));
+        return;
+      }
+      notify(multiple?summary:message);
+      close();
+    }finally{
+      setPassword('');setProgress('');
+    }
+  };
+
+  return <ModalDialog className={'modal '+(mode==='excel'?'import-modal':'')} labelledBy="add-title" onDismiss={()=>{if(!loading)close()}}>
+    <div className="modal-header"><div><div className="eyebrow">CONNECT / SSH</div><h2 id="add-title">{ui("添加机器")}</h2></div><button className="icon-button" disabled={loading} aria-label={ui("关闭添加机器")} onClick={close}><X size={20}/></button></div>
+    <div className="tabs">
+      <button type="button" disabled={loading} className={mode==='config'?'selected':''} onClick={()=>changeMode('config')}>{ui("从 SSH 配置选择")}</button>
+      <button type="button" disabled={loading} className={manual?'selected':''} onClick={()=>changeMode('manual')}>{ui("手动添加")}</button>
+      <button type="button" disabled={loading} className={mode==='excel'?'selected':''} onClick={()=>changeMode('excel')}>{ui("Excel 批量导入")}</button>
+    </div>
+    {mode==='excel'?<RenderBoundary fallback={<RenderFailure title={tr("批量导入暂时无法打开","Bulk import could not open")}/>}><React.Suspense fallback={<p className="subtle">{ui("正在加载…")}</p>}><ServerImport onChanged={imported}/></React.Suspense></RenderBoundary>:<form onSubmit={connect}>
+      {manual?<>
+        <label className="form-label">{ui("主机地址")}<input required disabled={loading} placeholder={ui("例如 192.168.1.10")} value={address} onChange={e=>setAddress(e.target.value.trim())}/></label>
+        <label className="form-label">{ui("SSH 端口")}<input required disabled={loading} type="number" min="1" max="65535" value={port} onChange={e=>setPort(+e.target.value)}/></label>
+      </>:<>
+        <p className="config-path"><Terminal size={13}/>{configPath||ui("读取 ~/.ssh/config…")}</p>
+        <div className="search-input"><Search size={16}/><input data-dialog-focus disabled={loading} aria-label={ui("搜索 SSH 机器")} placeholder={ui("搜索已保存的机器…")} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')e.preventDefault()}}/></div>
+        <div className="alias-list">
+          {matchingAliases.map(alias=>{
+            const selected=selectedAliases.includes(alias);
+            return <label className={'alias-choice'+(selected?' selected':'')} key={alias} title={alias}>
+              <input type="checkbox" checked={selected} disabled={loading} onChange={e=>{
+                const checked=e.target.checked;
+                setSelectedAliases(current=>checked?[...current,alias]:current.filter(item=>item!==alias));
+              }}/>
+              <span>{alias}</span>
+            </label>;
+          })}
+          {!matchingAliases.length&&!configError&&configPath&&<p className="subtle">{aliases.length?tr("没有匹配的机器。","No matching machines."):ui("未找到机器，可切换到手动添加。")}</p>}
+        </div>
+        {configError&&<div role="alert" className="connection-error">{configError}</div>}
+      </>}
+      <ClusterTarget value={clusterId} onChange={setClusterId} disabled={loading}/>
+      {multiple&&<p className="subtle ssh-import-credentials">{tr("填写的用户名和密码将用于所有勾选的机器。","Any username and password entered here will be used for all selected machines.")}</p>}
+      <div className="form-row"><label className="form-label">{ui("用户名 ")}{!manual&&<small>{ui("留空使用 SSH 配置")}</small>}<input required={manual} disabled={loading} autoComplete="username" value={user} onChange={e=>setUser(e.target.value.trim())} placeholder={manual?ui("登录用户名"):ui("使用已有配置")}/></label><label className="form-label">{ui("密码 ")}<small>{ui("已有免密可留空")}</small><input type="password" disabled={loading} autoComplete="off" value={password} onChange={e=>setPassword(e.target.value)} placeholder={canRemember?ui("连接成功后保存到系统凭据管理器"):ui("仅在本次连接时使用")}/></label></div>
+      <label className="provision-option"><input type="checkbox" disabled={loading} checked={provision} onChange={e=>setProvision(e.target.checked)}/><div><strong>{ui("登录后自动配置免密连接")}</strong><p>{ui("生成本机专用密钥，向远端追加公钥，再验证无密码登录。需要提供本次登录密码。")}</p></div><ShieldCheck size={20}/></label>
+      {canRemember&&password&&<div className="privacy-note"><ShieldCheck size={14}/>{tr("登录后保存 SSH 密码，并尝试配置只读进程采集。","Saves the SSH password after login and tries to set up read-only process collection.")}</div>}
+      {feedback&&<div role="alert" className="connection-error">{feedback}</div>}
+      <div className="modal-footer">
+        <span role="status">{progress||(manual?address:targets.length?tr(`已选 ${targets.length} 台机器`,`${targets.length} selected`):tr("勾选要导入的机器","Select machines to import"))}</span>
+        <button className="primary" disabled={loading||!canConnect}>
+          {loading?<LoaderCircle size={16} className="spin"/>:<ArrowUpRight size={16}/>}
+          {loading?ui("正在连接…"):multiple?tr(`导入 ${targets.length} 台机器`,`Import ${targets.length} machines`):ui("连接机器")}
+        </button>
+      </div>
+    </form>}
+  </ModalDialog>;
 }
 async function boot(){
  const root=document.getElementById('root')!;root.textContent=ui("正在读取工作空间状态…");

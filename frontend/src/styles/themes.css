@@ -189,9 +189,10 @@ header{background:var(--panel);border-color:var(--line);position:sticky;top:0;z-
 .tabs button.selected{color:var(--accent);border-color:var(--accent)}
 .config-path,.form-label small,.privacy-note,.modal-footer>span,.drawer-note{color:var(--muted)}
 .search-input,.alias-list,.process{background:var(--panel2);border-color:var(--line)}
-.search-input,.alias-list button{color:var(--muted)}
-.alias-list button:hover{background:var(--hover)}
-.alias-list button.selected{background:var(--accent-bg);color:var(--accent)}
+.search-input,.alias-list .alias-choice{color:var(--muted)}
+.alias-list .alias-choice:hover{background:var(--hover)}
+.alias-list .alias-choice.selected{background:var(--accent-bg);color:var(--accent)}
+.ssh-import-credentials{margin-bottom:10px}
 .form-label{color:var(--text)}
 .provision-option{background:var(--accent-bg);border-color:var(--line)}
 .provision-option strong,.provision-option>svg{color:var(--accent)}
