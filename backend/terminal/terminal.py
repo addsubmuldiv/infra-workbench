@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import ctypes
+import logging
 import os
 import secrets
 import shutil
@@ -188,17 +189,43 @@ class TerminalManager:
         command=command if command is not None else directory_command(cwd) if cwd is not None else None
         if restore := getattr(self.ssh, 'restore_session', None):
             await restore(host)
-        conn=self.ssh.sessions.get(ssh_account_key(host))
+        account_key=ssh_account_key(host)
+        conn=self.ssh.sessions.get(account_key)
+        independent=False
         if conn and not conn.is_closed():
+            from asyncssh import (ChannelOpenError, OPEN_ADMINISTRATIVELY_PROHIBITED,
+                                  OPEN_CONNECT_FAILED, OPEN_REQUEST_PTY_FAILED,
+                                  OPEN_REQUEST_SESSION_FAILED, OPEN_RESOURCE_SHORTAGE)
+
             current=config or await self.ssh.effective(host)
             original=self.ssh.connection_configs.get(conn)
             keys=('hostname','port','user','proxyjump','proxycommand','hostkeyalias')
             if original is None or any(current.get(key)!=original.get(key) for key in keys):
                 raise ValueError('SSH 配置已变化，请重新连接机器')
             options=dict(term_type='xterm-256color',term_size=(cols,rows))
-            process=await asyncio.wait_for(conn.create_process(command,**options) if command is not None else conn.create_process(**options),15)
-            return AsyncTerminal(process)
+            try:
+                process=await asyncio.wait_for(conn.create_process(command,**options) if command is not None else conn.create_process(**options),15)
+            except ChannelOpenError as exc:
+                if exc.code == OPEN_REQUEST_PTY_FAILED:
+                    raise ValueError('服务器拒绝分配 SSH 伪终端，请检查该账号的终端权限。') from None
+                if exc.code == OPEN_REQUEST_SESSION_FAILED:
+                    raise ValueError('服务器拒绝启动 SSH Shell，请检查该账号的登录权限。') from None
+                can_retry = (account_key in self.ssh.monitor_sessions and
+                             exc.code in (OPEN_ADMINISTRATIVELY_PROHIBITED, OPEN_CONNECT_FAILED, OPEN_RESOURCE_SHORTAGE))
+                if not can_retry:
+                    raise ValueError('服务器拒绝打开 SSH 会话，请稍后重试。') from None
+                # sshd may cap channels per connection. Preserve the sampling
+                # transport and retry on a fresh native connection to the same endpoint.
+                independent=True
+                config=current
+                logging.info('SSH terminal retry host_id=%s channel_code=%s', host['id'], exc.code)
+            except TimeoutError:
+                raise ValueError('打开 SSH 终端通道超时，请稍后重试。') from None
+            else:
+                return AsyncTerminal(process)
         args=terminal_arguments(self.ssh,host,cwd,command,config)
+        if independent:
+            args[1:1]=['-o','ControlMaster=no','-o','ControlPath=none']
         if os.name=='nt':return await NativeTerminal.spawn(args,cols,rows)
         from .terminal_posix import PosixTerminal
         return await PosixTerminal.spawn(args,cols,rows)
@@ -354,9 +381,13 @@ class TerminalManager:
             pass
         except ValueError as exc:
             with contextlib.suppress(Exception): await websocket.send_json(dict(type='error',message=str(exc)))
-        except Exception:
+        except Exception as exc:
+            logging.warning('SSH terminal failed host_id=%s phase=%s error_type=%s',
+                            host['id'], 'io' if channel is not None else 'setup', type(exc).__name__)
+            message = ('终端会话意外断开，请查看工作台后台日志。' if channel is not None else
+                       '终端启动失败，请查看工作台后台日志。')
             with contextlib.suppress(Exception):
-                await websocket.send_json(dict(type='error',message='终端连接失败，请检查 SSH 认证或运行 install.cmd 更新依赖'))
+                await websocket.send_json(dict(type='error',message=message))
         finally:
             for task in tasks: task.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)

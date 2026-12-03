@@ -230,3 +230,86 @@ def test_password_connection_can_open_and_resize_a_pty_without_closing_monitor_t
         finally:
             await ssh.close(); listener.close(); await listener.wait_closed()
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('failure', ['session-limit', 'pty-denied'])
+def test_terminal_handles_channel_rejection_without_interrupting_collection(tmp_path, monkeypatch, failure):
+    import asyncssh
+    from backend.ssh.ssh import SSHService
+    from backend.terminal.terminal import TerminalManager
+    from backend.terminal.terminal_posix import PosixTerminal
+
+    async def scenario():
+        class Server(asyncssh.SSHServer):
+            def begin_auth(self, username):
+                return False
+
+            def session_requested(self):
+                if probe_started.is_set() and failure == 'session-limit':
+                    raise asyncssh.ChannelOpenError(asyncssh.OPEN_CONNECT_FAILED, 'open failed')
+                return ProbeSession()
+
+        class ProbeSession(asyncssh.SSHServerSession):
+            def exec_requested(self, command):
+                return command == 'monitor # IWB_MONITOR'
+
+            def pty_requested(self, term_type, term_size, term_modes):
+                return False
+
+            def connection_made(self, channel):
+                self.channel = channel
+
+            def session_started(self):
+                self.channel.write('probe-running\n')
+                probe_started.set()
+
+            def eof_received(self):
+                self.channel.exit(0)
+                return True
+
+        probe_started = asyncio.Event()
+        key = asyncssh.generate_private_key('ssh-ed25519')
+        listener = await asyncssh.create_server(Server, '127.0.0.1', 0, server_host_keys=[key])
+        port = listener.get_port()
+        known = tmp_path / 'known_hosts'
+        known.write_bytes(f'[127.0.0.1]:{port} '.encode() + key.export_public_key())
+        host = dict(id='monitor', target='127.0.0.1', user='tester', port=port, manual=True, auth='key')
+        config = dict(hostname=host['target'], user=host['user'], port=str(port))
+        ssh = SSHService(tmp_path / 'data', known_hosts=known)
+        monitor = await asyncssh.connect(host['target'], port=port, username=host['user'],
+                                         known_hosts=str(known), config=None)
+        ssh.sessions[host['id']] = monitor
+        ssh.monitor_sessions.add(host['id'])
+        ssh.connection_configs[monitor] = config
+        native_channel = object()
+        native_calls = []
+
+        async def spawn(args, cols, rows):
+            native_calls.append((args, cols, rows))
+            return native_channel
+
+        monkeypatch.setattr(NativeTerminal if os.name == 'nt' else PosixTerminal, 'spawn', spawn)
+        try:
+            probe = await monitor.create_process('monitor # IWB_MONITOR')
+            assert await asyncio.wait_for(probe.stdout.readline(), 3) == 'probe-running\n'
+            manager = TerminalManager(ssh)
+            if failure == 'session-limit':
+                channel = await manager.open_channel(host, 100, 24, command='exec test-shell', config=config)
+                assert channel is native_channel
+                [(args, cols, rows)] = native_calls
+                assert 'ControlPath=none' in args and 'StrictHostKeyChecking=yes' in args
+                assert args[-2:] == ['127.0.0.1', 'exec test-shell']
+                assert (cols, rows) == (100, 24)
+            else:
+                with pytest.raises(ValueError, match='服务器拒绝分配 SSH 伪终端'):
+                    await manager.open_channel(host, 100, 24, config=config)
+                assert native_calls == []
+            assert ssh.sessions[host['id']] is monitor and not monitor.is_closed()
+            probe.stdin.write_eof()
+            assert (await probe.wait(timeout=3)).exit_status == 0
+        finally:
+            await ssh.close()
+            listener.close()
+            await listener.wait_closed()
+
+    asyncio.run(scenario())

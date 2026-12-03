@@ -221,7 +221,7 @@ export const TerminalView=forwardRef<Handle,{tab:Tab;active:boolean;font:number;
           }
           else if(message.type==='output')term.write(message.data,()=>{if(currentAttempt===attempt)send({type:'ack'})});
           else if(message.type==='warning'){term.writeln('\r\n\x1b[33m'+message.message+'\x1b[0m')}
-          else if(message.type==='error'){term.writeln('\r\n\x1b[31m'+message.message+'\x1b[0m');phase('error')}
+          else if(message.type==='error'){term.writeln('\r\n\x1b[31m'+tt(message.message)+'\x1b[0m');phase('error')}
           else if(message.type==='exit')disconnected('closed');
         };
         ws.onerror=()=>{if(!disposed&&currentAttempt===attempt){term.writeln(tt("\r\n连接失败，请检查本地服务或网络。"));disconnected('error')}};
