@@ -13,9 +13,10 @@ import {ChatSessionPicker} from './ChatSessionPicker';
 import {ChatModelPicker} from './ChatModelPicker';
 import {ChatMenuButton} from './ChatMenuButton';
 import {ChatBorderBeam} from './ChatBorderBeam';
+import {ChatExecutionStep} from './ChatExecutionStep';
 import {workspaceStorage} from '../../workspace/workspaceState';
 import {useWorkspaceValue} from '../../workspace/workspaceHooks';
-import React,{useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
+import React,{useCallback,useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {Activity,ArrowDown,ArrowUpRight,Check,Settings2,Sparkles,Server,TriangleAlert,ChevronDown,Ellipsis,GitBranch,LoaderCircle,Pencil,Plus,Send,Square,Trash2,FileText,Bell,Paperclip,X} from 'lucide-react';
 import {assistantEngineName as engineName,chatReplyTime,applyChatEvent,chatRequest,isVisibleCodexItem,loadChatId,saveChatId,shouldFollowChat,watchChat,toolNames,toolPresentation,type Chat,type ChatItem,type ChatTool,type ChatTurn} from './agentChat';
 import {useAppConfirm} from '../../shared/AppConfirm';
@@ -176,6 +177,10 @@ export function AssistantChat({status,statusError,selectedHostIds,openSettings}:
     if(view&&follow.current)view.scrollTop=chat?.turns.length?view.scrollHeight:0;
     if(view)setAwayFromLatest(!shouldFollowChat(view));
   },[chat]);
+  const followExpandedStep=useCallback(()=>{
+    const view=transcript.current;
+    if(view&&follow.current)view.scrollTop=view.scrollHeight;
+  },[]);
   const jumpToLatest=()=>{
     const view=transcript.current;
     if(!view)return;
@@ -367,7 +372,7 @@ export function AssistantChat({status,statusError,selectedHostIds,openSettings}:
             </div>}
             {!!turn.selected_skill_names?.length&&<div className="chat-skill-receipt">{ui('本轮指定技能：')}{turn.selected_skill_names.map(name=>'@'+name).join('、')}</div>}
             {!!turn.skills_read?.length&&<div className="chat-skill-receipt">{ui('已读取技能：')}{turn.skills_read.map(skill=>skill.name+' · v'+skill.version).join('、')}</div>}
-            <ExecutionSteps turn={turn} chatId={chat.id}/>
+            <ExecutionSteps turn={turn} chatId={chat.id} onStepExpanded={followExpandedStep}/>
             {!!turn.terminal_attachments?.length&&<div>{turn.terminal_attachments.map((item,index)=><details key={index}>
               <summary>{t('终端附件','Terminal attachment')} · {item.label}{item.truncated?t(' · 已截断',' · Truncated'):''}</summary>
               <small>{item.host_id} · {item.terminal_id} · {item.cwd||t('目录未知','Unknown directory')} · {item.captured_at}</small>
@@ -483,7 +488,7 @@ export function AssistantChat({status,statusError,selectedHostIds,openSettings}:
   </section>;
 }
 
-function ExecutionSteps({turn,chatId}:{turn:ChatTurn;chatId:string}){
+function ExecutionSteps({turn,chatId,onStepExpanded}:{turn:ChatTurn;chatId:string;onStepExpanded:()=>void}){
   const tools=turn.tools??[];
   const codexItems=(turn.codex_items??[]).filter(isVisibleCodexItem);
   const count=tools.length+codexItems.length;
@@ -498,8 +503,8 @@ function ExecutionSteps({turn,chatId}:{turn:ChatTurn;chatId:string}){
       <ChevronDown size={13}/>
     </summary>
     <div className="chat-tool-list">
-      {tools.map(tool=><ToolTrace key={tool.id} tool={tool}/>)}
-      {!!codexItems.length&&<CodexItems items={codexItems} chatId={chatId} runId={turn.id}/>}
+      {tools.map(tool=><ChatExecutionStep key={tool.id} onExpanded={onStepExpanded}><ToolTrace tool={tool}/></ChatExecutionStep>)}
+      {!!codexItems.length&&<CodexItems items={codexItems} chatId={chatId} runId={turn.id} onStepExpanded={onStepExpanded}/>}
     </div>
   </details>;
 }

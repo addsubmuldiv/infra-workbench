@@ -13,7 +13,7 @@ function harness(t,respond,configured=true,preferences={}){
   let savedChatId=null,onSelection;
   const view={scrollTop:0,scrollHeight:1000,clientHeight:400,focus(){}};
   const useEffect=(fn,next)=>{const i=slot++;if(!deps[i]||next.some((v,j)=>v!==deps[i][j])){effects.push(()=>{cleanups[i]?.();cleanups[i]=fn()});deps[i]=next}};
-  const react={createElement:(type,props,...children)=>({type,props:{...props,children}}),lazy:()=>Symbol('lazy component'),useEffect,useLayoutEffect:useEffect,useId:()=>`id-${slot++}`,
+  const react={createElement:(type,props,...children)=>({type,props:{...props,children}}),lazy:()=>Symbol('lazy component'),useCallback:callback=>callback,useEffect,useLayoutEffect:useEffect,useId:()=>`id-${slot++}`,
     useState:initial=>{const i=slot++;if(!(i in values))values[i]=typeof initial==='function'?initial():initial;return [values[i],value=>{values[i]=typeof value==='function'?value(values[i]):value}]},
     useRef:initial=>{const i=slot++;if(!(i in values))values[i]={current:initial};return values[i]}};
   const previous={fetch:globalThis.fetch,window:globalThis.window,storage:Object.getOwnPropertyDescriptor(globalThis,'localStorage')};
@@ -45,8 +45,12 @@ test('streamed content remains visible, persists only ID changes and follows onl
   h.view.scrollHeight=1200;await h.publish('真实的第一段',3);assert.equal(h.text(),'真实的第一段');assert.equal(h.view.scrollTop,1200);assert.equal(h.writes.length,1);
   h.view.scrollTop=100;h.find(n=>n.props.className==='chat-transcript').props.onScroll();h.view.scrollHeight=1500;
   await h.publish('真实的第一段，继续输出',4);assert.equal(h.text(),'真实的第一段，继续输出');assert.equal(h.view.scrollTop,100);assert.equal(h.writes.length,1);
+  h.find(n=>typeof n.props.onStepExpanded==='function').props.onStepExpanded();
+  assert.equal(h.view.scrollTop,100);
   h.find(n=>n.props.className==='chat-jump-latest').props.onClick();assert.equal(h.view.scrollTop,1500);
   h.view.scrollHeight=1600;await h.publish('又一段',5);assert.equal(h.view.scrollTop,1600);
+  h.view.scrollHeight=1634;h.find(n=>typeof n.props.onStepExpanded==='function').props.onStepExpanded();
+  assert.equal(h.view.scrollTop,1634);
   assert.equal(h.find(n=>n.props.className==='chat-jump-latest'),undefined);
 });
 

@@ -87,6 +87,14 @@ test('code blocks highlight known languages and preserve unknown ones',()=>{
   assert.match(render('```unknown-language\nhello\n```'),/hello/);
 });
 
+test('code blocks start with the copy icon and have a separate success icon',()=>{
+  const html=render('```text\nexample\n```');
+  assert.match(html,/<button[^>]+class="chat-code-copy"[^>]+aria-label="复制代码"[^>]*>/);
+  assert.match(html,/chat-code-copy-icon/);
+  assert.match(html,/chat-code-check-icon/);
+  assert.doesNotMatch(html,/data-copied/);
+});
+
 test('renders footnotes, images, automatic links and separators',()=>{
   const html=render('说明[^1]\n\n[^1]: 补充内容\n\n![示意图](https://example.com/plot.png)\n\nhttps://example.com\n\n---');
   for(const fragment of ['data-footnote-ref','补充内容','alt="示意图"','loading="lazy"','href="https://example.com"','<hr/>'])assert.ok(html.includes(fragment),fragment);

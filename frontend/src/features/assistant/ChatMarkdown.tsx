@@ -26,7 +26,7 @@ function CodeBlock(props:React.ComponentPropsWithoutRef<'pre'>){
       setStatus('failed');
     }
     clearTimeout(reset.current);
-    reset.current=setTimeout(()=>setStatus(undefined),2500);
+    reset.current=setTimeout(()=>setStatus(undefined),2000);
   };
   const feedback=status==='copied'?ui('已复制'):status==='failed'?t('复制失败','Copy failed'):'';
   const copyLabel=t('复制代码','Copy code');
@@ -34,8 +34,10 @@ function CodeBlock(props:React.ComponentPropsWithoutRef<'pre'>){
   return <div className="chat-code-container">
     <pre {...props} ref={code}/>
     <div className="chat-code-actions">
-      <button type="button" aria-label={copyLabel} title={feedback||copyLabel} onClick={copy}>
-        {status==='copied'?<Check size={14}/>:<Copy size={14}/>}
+      <button type="button" className="chat-code-copy" aria-label={copyLabel} title={feedback||copyLabel}
+        data-copied={status==='copied'||undefined} onClick={copy}>
+        <Copy size={14} className="chat-code-copy-icon" aria-hidden="true"/>
+        <Check size={14} className="chat-code-check-icon" aria-hidden="true"/>
       </button>
       <button type="button" aria-label={insertLabel} title={insertLabel} onClick={event=>{
         window.dispatchEvent(new CustomEvent(TERMINAL_PICK_EVENT,{detail:{text:code.current?.textContent||'',element:event.currentTarget}}));

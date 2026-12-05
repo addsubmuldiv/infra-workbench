@@ -24,12 +24,21 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import * as helpers from '../../src/features/assistant/agentChat.ts';
 import {t as translate} from '../../src/shared/i18n.ts';
 function loadHost(){
- const source=ts.transpileModule(fs.readFileSync(new URL('../../src/features/assistant/CodexHost.tsx',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText;
- const exports={};new Function('require','exports',source)(name=>name==='react'?React:name==='react/jsx-runtime'?jsx:name==='../../shared/i18n'?{t:translate}:name==='./agentChat'?helpers:{assistantRequest:()=>Promise.reject(new Error('not used'))},exports);return exports;
+ const compilerOptions={module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX};
+ const exports={};
+ const step={};
+ const imports=name=>name==='react'?React:name==='react/jsx-runtime'?jsx:name==='../../shared/i18n'?{t:translate}:name==='./agentChat'?helpers:name==='./ChatExecutionStep'?step:{assistantRequest:()=>Promise.reject(new Error('not used'))};
+ for(const [file,target] of [['ChatExecutionStep',step],['CodexHost',exports]]){
+  const source=fs.readFileSync(new URL(`../../src/features/assistant/${file}.tsx`,import.meta.url),'utf8');
+  new Function('require','exports',ts.transpileModule(source,{compilerOptions}).outputText)(imports,target);
+ }
+ return exports;
 }
 test('native transcript renders commands and diffs without reasoning',()=>{
  const {CodexItems}=loadHost();const html=renderToStaticMarkup(React.createElement(CodexItems,{items:[{id:'r',type:'reasoning',data:{text:'PRIVATE_CHAIN'}},{id:'c',type:'commandExecution',status:'completed',data:{command:'pwd'},output:'project'},{id:'f',type:'fileChange',data:{diff:'+hello'}}]}));
  assert.match(html,/pwd/);assert.match(html,/\+hello/);assert.doesNotMatch(html,/PRIVATE_CHAIN/);
+ assert.equal(html.match(/class="chat-execution-step"/g)?.length,2);
+ assert.doesNotMatch(html,/data-expanding/);
 });
 test('secret questions use password inputs and stale requests cannot submit',()=>{
  const {CodexQuestionForm}=loadHost();const request={id:'q',run_id:'old',status:'pending',questions:[{id:'secret',question:'Token',isSecret:true}]};
