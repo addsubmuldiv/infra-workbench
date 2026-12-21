@@ -79,6 +79,21 @@ def test_install_rejects_multiline_key():
         install_key_script('ssh-ed25519 AAAA\nmalicious')
 
 
+def test_ascend950pr_processes_without_container_pid():
+    raw = '''| 0 | Ascend950PR | OK | 380.0 73 0 / 0 |
+| | | 0000:01:00.0 | 99 0 / 0 96000 / 131072 |
+| NPU ID | Process id | Process name | Process memory(MB) |
+| 0 | 1234 | python3 | 90000 |
+| 0 | 5678 | worker | 512 |'''
+    device = parse_npu(raw)[0]
+    assert device['processes_known'] is True
+    assert device['processes'] == [
+        dict(pid=1234, name='python3', user=None, memory_used=90000 * 1024**2),
+        dict(pid=5678, name='worker', user=None, memory_used=512 * 1024**2),
+    ]
+    assert not eligible(device, 1024**3, True)
+
+
 def test_ascend950_separate_columns_and_na_bus_preserve_warning():
     raw = '''| NPU ID | Name | Health | Power(W) Temp(C) Hugepages-Usage(page) |
 | | | Bus-Id | NPU Util(%) Memory-Usage(MB) HBM-Usage(MB) |

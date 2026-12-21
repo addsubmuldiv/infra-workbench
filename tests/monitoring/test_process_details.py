@@ -14,6 +14,7 @@ from backend.app import create_app
 def test_only_device_reported_pids_are_collected_and_deduplicated():
     assert reported_process_ids('GPU', '', 'GPU-1, 4308, VLLM::Worker, 100\nGPU-2, 4308, VLLM::Worker, 100') == [4308]
     assert reported_process_ids('NPU', '| 1 0 | 1234 | python | 1024 | NA |\n| 1 | 5678 | python | 1024 | 42 |\n| No running processes found in NPU 2 |', '') == [1234, 5678]
+    assert reported_process_ids('NPU', '| 0 | 1234 | python3 | 90000 |\n| 0 | 5678 | worker | 512 |', '') == [1234, 5678]
 
 
 def test_sensitive_flags_are_redacted_but_software_and_project_path_remain():

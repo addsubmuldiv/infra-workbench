@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0,str(ROOT))
 from backend.workspace.interface_language import tr
 from backend.reservations.notifications import should_notify
-from backend.reservations.reminder_links import event_link
+from backend.reservations.reminder_links import event_link, host_overview_link
 URL = 'http://127.0.0.1:8765/'
 APP_ID = 'InfraWorkbench.Desktop'
 BACKEND_STARTUP_TIMEOUT = 60
@@ -89,17 +89,24 @@ def notification_events(fetch=get_api):
     return list(events.values())
 
 
-def desktop_notification_events(enabled):
+def poll_desktop_notifications(enabled, *, include_wall_broadcasts=False):
+    body = {'enabled': enabled}
+    if include_wall_broadcasts:
+        body['include_wall_broadcasts'] = True
     request = Request(URL+'api/notifications/desktop-events',
-                      data=json.dumps({'enabled': enabled}).encode('utf-8'),
+                      data=json.dumps(body).encode('utf-8'),
                       headers={'Content-Type': 'application/json', 'X-IWB': '1'}, method='POST')
     try:
         with OPENER.open(request, timeout=3) as response:
-            return json.load(response)['events']
+            return json.load(response)
     except HTTPError as exc:
         if exc.code not in (404, 405):
             raise
-        return notification_events()
+        return {'events': notification_events()}
+
+
+def desktop_notification_events(enabled):
+    return poll_desktop_notifications(enabled)['events']
 
 
 class EventCursor:
@@ -157,6 +164,31 @@ def deliver_events(events, enabled, notify, transition=update_delivery):
                 transition(event['reservation_id'], status, error)
             except Exception:
                 logging.exception('Desktop delivery acknowledgement failed for %s', event['reservation_id'])
+
+
+def deliver_wall_broadcasts(events, notify):
+    if not events:
+        return
+    title = tr('机器广播', 'Machine broadcast')
+    if len(events) == 1:
+        event = events[0]
+        title = f"{title} · {event['host']}"
+        text = event['message']
+        destination = host_overview_link(event['host_id'])
+    else:
+        text = '\n'.join(f"{event['host']}: {' '.join(event['message'].split())}"[:70] for event in events[:3])
+        if len(events) > 3:
+            text += '\n' + tr('另有 {count} 条广播', 'Plus {count} more broadcasts').format(count=len(events) - 3)
+        destination = '#overview'
+    try:
+        notify(title, text, destination)
+    except Exception:
+        logging.exception('Windows wall broadcast notification request failed')
+
+
+def win32_notification_text(text, capacity):
+    # A WCHAR array's limit includes its null terminator and counts UTF-16 units.
+    return text.encode('utf-16-le', errors='replace')[:2 * (capacity - 1)].decode('utf-16-le', errors='ignore')
 
 
 class NotificationClicks:
@@ -393,7 +425,7 @@ def run_tray(service,settings,startup,open_browser,smoke_test=False,started_at=N
                 raise RuntimeError(tr('托盘正在退出，未提交桌面通知', 'Tray is shutting down. Desktop notification not submitted'))
             clicks.submitting(destination)
             data=Notification(size=ctypes.sizeof(Notification),hwnd=hwnd,id=1,flags=0x10,
-                              title=title[:63],info=text[:255],infoFlags=0x04|0x20,
+                              title=win32_notification_text(title,64),info=win32_notification_text(text,256),infoFlags=0x04|0x20,
                               balloonIcon=notification_icon)
             if not shell.Shell_NotifyIconW(1,ctypes.byref(data)):
                 clicks.dismissed()
@@ -499,7 +531,10 @@ def run_tray(service,settings,startup,open_browser,smoke_test=False,started_at=N
                     logging.exception('Desktop test notification failed')
             try:
                 enabled=settings.notifications
-                events=cursor.consume(desktop_notification_events(enabled)) if not smoke_test else []
+                batch=poll_desktop_notifications(enabled,include_wall_broadcasts=True) if not smoke_test else {'events': []}
+                if enabled:
+                    deliver_wall_broadcasts(batch.get('wall_broadcasts', []),notify)
+                events=cursor.consume(batch['events'])
                 if events:
                     deliver_events(events,enabled,notify)
             except Exception:

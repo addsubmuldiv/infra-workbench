@@ -1,5 +1,6 @@
 import time
 import sqlite3
+from io import BytesIO
 
 import pytest
 from fastapi import FastAPI
@@ -93,6 +94,57 @@ def test_notifications_choose_one_channel_across_tray_setting_changes(tmp_path):
         assert claim(browser_id) == []
         assert browser_id not in poll(True)
         assert store.desktop_statuses(['browser'])['browser']['status'] == 'skipped'
+
+
+def test_windows_tray_submits_wall_broadcast_once_without_consuming_workbench_popup(tmp_path, monkeypatch):
+    from backend import desktop
+    from backend.desktop_host.desktop_notifications import register_desktop_notification_routes
+    from backend.reservations.notifications import MAX_NOTIFICATION_AGE
+    from backend.ssh.wall_broadcasts import WallBroadcasts
+
+    store = Store(tmp_path/'db')
+    reservation_id = record(store)['id']
+    wall = WallBroadcasts([], None, lambda: None, enabled=True)
+    event = dict(id='wall', host_id='node a', host='训练节点 A', created=time.time(), message='18:00 开始维护')
+    wall.pending.append(event)
+    wall.desktop_pending.extend([dict(event, id='stale', created=time.time() - MAX_NOTIFICATION_AGE - 1), event])
+    app = FastAPI()
+    register_desktop_notification_routes(app, store, wall)
+
+    with TestClient(app) as client:
+        def open_local(request, timeout):
+            response = client.post(request.selector, content=request.data, headers=dict(request.header_items()))
+            response.raise_for_status()
+            return BytesIO(response.content)
+
+        monkeypatch.setattr(desktop.OPENER, 'open', open_local)
+        assert [item['id'] for item in desktop.desktop_notification_events(True)] == [reservation_id]
+        batch = desktop.poll_desktop_notifications(True, include_wall_broadcasts=True)
+        assert [item['id'] for item in batch['events']] == [reservation_id]
+        assert batch['wall_broadcasts'] == [event]
+        submitted = []
+        desktop.deliver_wall_broadcasts(batch['wall_broadcasts'], lambda *args: submitted.append(args))
+        assert submitted == [('机器广播 · 训练节点 A', '18:00 开始维护', '#overview?host=node+a')]
+        assert not desktop.poll_desktop_notifications(True, include_wall_broadcasts=True)['wall_broadcasts']
+        assert list(wall.pending) == [event]
+
+        wall.desktop_pending.append(event)
+        assert not desktop.poll_desktop_notifications(False, include_wall_broadcasts=True)['wall_broadcasts']
+        assert not desktop.poll_desktop_notifications(True, include_wall_broadcasts=True)['wall_broadcasts']
+
+
+def test_windows_wall_burst_and_utf16_notification_limits():
+    from backend.desktop import deliver_wall_broadcasts, win32_notification_text
+
+    events = [dict(host=f'Node {i + 1}', message='x' * 100) for i in range(4)]
+    received = []
+    deliver_wall_broadcasts(events, lambda *args: received.append(args))
+    title, message, destination = received[0]
+    assert title == '机器广播' and destination == '#overview'
+    assert all(f'Node {index}' in message for index in (1, 2, 3))
+    assert message.endswith('另有 1 条广播')
+    assert win32_notification_text('x' * 62 + '💡', 64) == 'x' * 62
+    assert win32_notification_text('💡' * 128, 256) == '💡' * 127
 
 
 def test_initial_cursor_includes_startup_events_and_recent_pending_only():

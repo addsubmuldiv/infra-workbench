@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from .ssh_accounts import ssh_account_key
+from .vscode_history import recent_folder_uri
 
 
 class VSCodeFailure(ValueError):
@@ -139,17 +140,19 @@ class VSCodeService:
         if expected_authority is not None and expected_authority != target:
             raise VSCodeFailure('VSCODE_TARGET_CHANGED', 'SSH 目标已变化，请重试打开 VS Code')
         self.require_ready_tunnels(host_id, skip_tunnels, target)
-        if self.config_export is not None and host.get('key_path'):
-            account, key_path = ssh_account_key(host), host['key_path']
+        account, key_path = ssh_account_key(host), host.get('key_path')
+        alias = None
+        if self.config_export is not None and key_path:
             alias = await self.config_export.vscode_alias(dict(host))
-            current = self.tunnels.host(host_id)
-            if (authority(current, self.ssh) != target or ssh_account_key(current) != account
-                    or current.get('key_path') != key_path):
-                raise VSCodeFailure('VSCODE_TARGET_CHANGED', 'SSH 目标已变化，请重试打开 VS Code')
-            self.require_ready_tunnels(host_id, skip_tunnels, target)
-            if alias:
-                target = 'ssh-remote+' + alias
-        await self.launch(argv+['--new-window', '--remote', target])
+        remote = 'ssh-remote+' + alias if alias else target
+        folder = await asyncio.to_thread(recent_folder_uri, remote)
+        current = self.tunnels.host(host_id)
+        if (authority(current, self.ssh) != target or ssh_account_key(current) != account
+                or current.get('key_path') != key_path):
+            raise VSCodeFailure('VSCODE_TARGET_CHANGED', 'SSH 目标已变化，请重试打开 VS Code')
+        self.require_ready_tunnels(host_id, skip_tunnels, target)
+        destination = ['--folder-uri', folder] if folder else ['--remote', remote]
+        await self.launch(argv + ['--new-window', *destination])
         return dict(launched=True)
 
 

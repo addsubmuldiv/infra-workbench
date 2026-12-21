@@ -85,7 +85,7 @@ def reported_process_ids(kind, metrics, processes):
         for line in metrics.splitlines():
             match = re.search(r'^\|\s*\d+\s+\d+\s*\|\s*(\d+)\s*\|', line)
             if not match:
-                match = re.search(r'^\|\s*\d+\s*\|\s*(\d+)\s*\|\s*[^|]+\|\s*\d+\s*\|\s*(?:\d+|NA)\s*\|', line)
+                match = re.search(r'^\|\s*\d+\s*\|\s*(\d+)\s*\|\s*[^|]*\|\s*\d+\s*\|\s*(?:$|(?:\d+|NA)\s*\|)', line)
             if match:
                 ids.add(int(match[1]))
     return sorted(ids)

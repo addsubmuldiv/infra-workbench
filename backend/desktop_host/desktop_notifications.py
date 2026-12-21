@@ -16,13 +16,14 @@ class DesktopDeliveryUpdate(BaseModel):
 
 class DesktopPoll(BaseModel):
     enabled: StrictBool
+    include_wall_broadcasts: StrictBool = False
 
 
 class BrowserClaim(BaseModel):
     ids: list[Annotated[int, Field(strict=True, gt=0)]] = Field(max_length=100)
 
 
-def register_desktop_notification_routes(app, store):
+def register_desktop_notification_routes(app, store, wall_broadcasts=None):
     desktop_until = 0.0
     assigned: dict[int, tuple[Literal['desktop', 'browser'], float]] = {}
 
@@ -51,7 +52,14 @@ def register_desktop_notification_routes(app, store):
                 if event['notify'] and event['desktop_status'] in (None, 'pending'):
                     assigned[event_id] = ('desktop', event['created'])
             available.append(event)
-        return {'events': available}
+        result = {'events': available}
+        if body.include_wall_broadcasts:
+            # The Workbench popup has its own acknowledgement. A Windows tray
+            # poll consumes this queue even while desktop notifications are off.
+            cutoff = time.time() - MAX_NOTIFICATION_AGE
+            pending = wall_broadcasts.take_desktop_notifications() if wall_broadcasts is not None else []
+            result['wall_broadcasts'] = [event for event in pending if event['created'] >= cutoff] if body.enabled else []
+        return result
 
     @app.post('/api/notifications/browser-claim')
     async def claim_browser_events(body: BrowserClaim):

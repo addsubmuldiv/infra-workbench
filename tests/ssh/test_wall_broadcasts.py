@@ -60,6 +60,8 @@ def test_wall_listener_lifecycle_and_shared_acknowledgement(monkeypatch):
             service.acknowledge(event['id'])
             service.acknowledge(event['id'])
             assert not service.pending
+            assert service.take_desktop_notifications() == [event]
+            assert not service.take_desktop_notifications()
             service.configure(False)
             await asyncio.wait_for(closed.wait(), 2)
             assert not service.status

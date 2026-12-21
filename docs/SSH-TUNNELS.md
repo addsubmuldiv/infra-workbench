@@ -26,6 +26,10 @@
 
 机器卡片上的 **VS Code** 按钮会调用本机编辑器，以 Remote - SSH 连接该机器。先安装 VS Code 和 Remote - SSH 扩展；工作台会查找 PATH 中的 `code` 命令，Windows 和 macOS 也会检查常用安装位置。
 
+每次打开时，工作台只读查询本机 VS Code 的「最近打开」，按本次实际使用的 Remote - SSH 目标（包括专用别名）打开最近的单个文件夹。在 VS Code 中切换目录后，等历史记录写入磁盘，下次就会跟随更新。文件和多根工作区会跳过。同一服务器的不同别名各自匹配。没有匹配或历史不可读时只连接机器。工作台不会额外连接服务器检查目录是否仍存在，目录已删除时请在 VS Code 里另选文件夹。
+
+**部署边界**　当前由运行工作台后台的电脑启动 VS Code。若将来后台迁入容器，建议由桌面端或本机助手接收经校验的连接目标，在本机解析 SSH 配置、读取历史并调用编辑器。容器负责检查机器和隧道状态，使用本机端口的隧道需在本机建立。不要把个人 VS Code 数据库或私钥挂载给容器。纯浏览器部署没有本机助手时，可用 VS Code 链接连接已配置的 SSH 目标，无法直接读取本机最近目录。这些容器适配尚未实现。
+
 在隧道配置里勾选 **打开 VS Code 前连接此隧道**，然后保存。该选项默认关闭，原有规则保持关闭；连接中的隧道需先断开才能修改配置。它与“软件启动时连接”相互独立。
 
 点击机器上的 VS Code 后，工作台启动该机器所有勾选的隧道，最多等待 60 秒。全部连接后才提交打开请求；已经连接的隧道直接复用。失败或超时会显示“重试”和“仍然打开 VS Code”，后者只跳过隧道等待，仍会核对 SSH 目标是否变化。取消打开不会断开后台维护的隧道。
@@ -60,6 +64,8 @@ Status refreshes every two seconds. Connect or reconnect saved tunnels directly 
 The read-only MCP tool `get_ssh_tunnel_status` lists current tunnels by machine. Set `section="history"` for up to 100 recorded connection, disconnection, and failure events per machine, newest first. Consecutive identical failures during the same reconnect sequence are recorded once. History starts with this version and preserves the forwarding direction and ports at the time of each event. Abrupt backend termination can leave no disconnect event. Inspect the remote listener separately with `ssh_check(check="ports", port=remote_port)` for remote forwarding and verify its process identity before attributing it to a tunnel.
 
 The machine's **VS Code** button launches local VS Code with Remote - SSH. Enable **Connect before opening VS Code** on each required tunnel and save it. All selected tunnels must connect before launch, with a 60-second wait limit. Failure offers retry or an explicit skip; cancelling leaves backend tunnels alone. The launch target is rechecked even when skipping. Install VS Code and Remote - SSH first. Remote - SSH uses local keys and the SSH agent. When Workbench provisions a dedicated key while adding a machine, it prepares an alias in `~/.ssh/config` that references that key. Opening VS Code for an existing machine with a dedicated key also prepares the alias. If Workbench cannot prepare an alias, it opens the original SSH target and Remote - SSH handles authentication. A custom `remote.SSH.configFile` must include the generated alias. A successful launch confirms that the CLI accepted the request.
+
+Workbench opens the most recent single folder for the exact Remote - SSH target, including any generated alias. It reads VS Code history on the backend machine at launch, skips files and multi-root workspaces, and connects without a folder if history is unavailable or has no match. If the folder has been deleted, choose another in VS Code. A future container deployment would need a local desktop helper for SSH configuration, local tunnels, history lookup and editor launch. Browser-only clients cannot read this history directly.
 
 Use the chain icon on a machine card to create dedicated SSH tunnels. Remote-to-local mode makes a local proxy available through a fixed remote loopback port; local-to-remote mode exposes a remote service locally. Set the local and remote ports, save, and connect. Configure the remote application's proxy separately and remove duplicate VS Code `RemoteForward` rules.
 

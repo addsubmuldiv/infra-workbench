@@ -113,7 +113,8 @@ def parse_npu(raw):
             continue
         empty = re.search(r'No running processes found in NPU\s+(\d+)', line)
         proc = re.search(r'^\|\s*(\d+)\s+(\d+)\s*\|\s*(\d+)\s*\|\s*(.*?)\s*\|\s*(\d+)\s*\|', line)
-        proc_new = re.search(r'^\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(.*?)\s*\|\s*(\d+)\s*\|\s*(?:\d+|NA)\s*\|', line)
+        # Ascend950PR with 25.7 omits the container PID column.
+        proc_new = re.search(r'^\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*([^|]*?)\s*\|\s*(\d+)\s*\|\s*(?:$|(?:\d+|NA)\s*\|)', line)
         if process_table:
             complete = re.fullmatch(r'\s*\|\s*(\d+)\s+(\d+)\s*\|\s*\d+\s*\|[^|]+\|\s*\d+\s*\|\s*(?:\d+|NA)\s*\|\s*', line)
             if complete and any(d['card_id'] == complete[1] and d['chip_id'] == complete[2] for d in devices):

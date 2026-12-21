@@ -2,6 +2,7 @@ import asyncio
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,97 @@ import pytest
 from backend.ssh.vscode import VSCodeService, VSCodeFailure, authority, find_launcher
 from backend.ssh.ssh_tunnels import SSHTunnels, TunnelRequest
 from backend.storage.store import Store
+from backend.ssh import vscode_history
+
+
+@pytest.fixture(autouse=True)
+def history_paths(tmp_path, monkeypatch):
+    paths = (tmp_path / 'shared #.vscdb', tmp_path / 'legacy.vscdb')
+    monkeypatch.setattr(vscode_history, 'history_databases', lambda: paths)
+    return paths
+
+
+def write_history(path, entries):
+    db = sqlite3.connect(path)
+    try:
+        db.execute('CREATE TABLE IF NOT EXISTS ItemTable (key TEXT PRIMARY KEY, value TEXT)')
+        db.execute("REPLACE INTO ItemTable VALUES ('history.recentlyOpenedPathsList', ?)",
+                   (json.dumps(dict(entries=entries)),))
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_history_matches_only_exact_ssh_folders(history_paths):
+    shared, legacy = history_paths
+    target = 'ssh-remote+server-a'
+    prefix = 'vscode-remote://ssh-remote%2Bserver-a'
+    write_history(legacy, [
+        None, dict(fileUri=prefix+'/file'), dict(folderUri='file:///local'),
+        dict(folderUri=prefix+'2/other'), dict(folderUri=prefix+'/wrong', remoteAuthority='other'),
+        dict(folderUri=prefix+'/%00'), dict(folderUri=prefix+'/%zz'),
+        dict(folderUri=prefix+'/a?query'), dict(folderUri=prefix+'/a#frag'),
+        dict(folderUri=prefix+'/a%20b/%23项目%25', remoteAuthority=target),
+        dict(folderUri=prefix+'/older'),
+    ])
+    assert vscode_history.recent_folder_uri(target) == 'vscode-remote://ssh-remote+server-a/a%20b/%23%E9%A1%B9%E7%9B%AE%25'
+    write_history(shared, [])
+    assert vscode_history.recent_folder_uri(target) is None
+    shared.write_bytes(b'broken')
+    assert vscode_history.recent_folder_uri(target) is None
+
+
+def test_history_sees_live_wal_and_distinguishes_ssh_users(history_paths):
+    ssh = SimpleNamespace(destination=lambda h: h['target'])
+    first, second = [authority(dict(target='fixture', user=user, port=2222), ssh)
+                     for user in ('alice', 'bob')]
+    uri = 'vscode-remote://' + first + '/project'
+    db = sqlite3.connect(history_paths[0])
+    try:
+        db.execute('PRAGMA journal_mode=WAL')
+        write_history(history_paths[0], [dict(folderUri=uri)])
+        assert vscode_history.recent_folder_uri(first) == uri
+        assert vscode_history.recent_folder_uri(second) is None
+    finally:
+        db.close()
+    assert vscode_history.recent_folder_uri(first) == uri
+
+
+def test_open_tracks_final_alias_and_updated_history(history_paths):
+    host = dict(id='a', target='server-a', key_path='key')
+    ssh = SimpleNamespace(destination=lambda h: h['target'])
+    tunnels = SimpleNamespace(host=lambda _: host, list=lambda _: [])
+    calls = []
+
+    async def alias(_):
+        return 'iwb-vscode-test'
+
+    async def launch(argv):
+        calls.append(argv)
+
+    service = VSCodeService(tunnels, ssh, launcher=lambda: ['code'], launch=launch,
+                            config_export=SimpleNamespace(vscode_alias=alias))
+    for folder in ('first', 'second'):
+        uri = 'vscode-remote://ssh-remote+iwb-vscode-test/' + folder
+        write_history(history_paths[0], [dict(folderUri='vscode-remote://ssh-remote+server-a/wrong'),
+                                         dict(folderUri=uri)])
+        asyncio.run(service.open('a'))
+        assert calls[-1] == ['code', '--new-window', '--folder-uri', uri]
+
+
+def test_history_lookup_rechecks_account(monkeypatch):
+    host = dict(id='a', target='server-a')
+    tunnels = SimpleNamespace(host=lambda _: host, list=lambda _: [])
+    ssh = SimpleNamespace(destination=lambda h: h['target'])
+    service = VSCodeService(tunnels, ssh, launcher=lambda: ['code'])
+
+    def lookup(target):
+        host['ssh_default_account_id'] = 'another'
+
+    monkeypatch.setattr('backend.ssh.vscode.recent_folder_uri', lookup)
+    with pytest.raises(VSCodeFailure) as exc:
+        asyncio.run(service.open('a'))
+    assert exc.value.code == 'VSCODE_TARGET_CHANGED'
 
 
 def test_authority_preserves_alias_case_and_direct_host_options():

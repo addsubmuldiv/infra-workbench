@@ -121,6 +121,7 @@ class WallBroadcasts:
         self.tasks = {}
         self.status = {}
         self.pending = deque(maxlen=64)
+        self.desktop_pending = deque(maxlen=64)
         self.changed = asyncio.Event()
         self.connection_slots = asyncio.Semaphore(4)
 
@@ -128,6 +129,7 @@ class WallBroadcasts:
         self.enabled = enabled
         if not enabled:
             self.pending.clear()
+            self.desktop_pending.clear()
         self.changed.set()
         self.publish()
 
@@ -148,6 +150,11 @@ class WallBroadcasts:
                 self.publish()
                 break
 
+    def take_desktop_notifications(self):
+        events = list(self.desktop_pending)
+        self.desktop_pending.clear()
+        return events
+
     async def listen(self, host):
         host_id = host['id']
         delay = 3
@@ -165,10 +172,11 @@ class WallBroadcasts:
                         if (not self.enabled or current is None
                                 or self.identity(current) != self.identity(host)):
                             return
-                        self.pending.append(dict(id=uuid.uuid4().hex, host_id=host_id,
-                                                 host=current.get('alias') or current['target'], target=current['target'],
-                                                 created=time.time(),
-                                                 message=message, truncated=truncated))
+                        event = dict(id=uuid.uuid4().hex, host_id=host_id,
+                                     host=current.get('alias') or current['target'], target=current['target'],
+                                     created=time.time(), message=message, truncated=truncated)
+                        self.pending.append(event)
+                        self.desktop_pending.append(event)
                         self.publish()
             except Exception:
                 # Background failures are reflected in status, without retaining

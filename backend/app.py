@@ -560,7 +560,7 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
     app.state.agent_api = agent_api
     register_agent_api_routes(app, agent_api)
     register_mail_routes(app, mail)
-    register_desktop_notification_routes(app, store)
+    register_desktop_notification_routes(app, store, wall)
     register_team_reservation_routes(app, team_reservations)
     app.state.team_reservations = team_reservations
     register_terminal_routes(app,hosts,ssh,store,sudo)
