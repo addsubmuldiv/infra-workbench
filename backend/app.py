@@ -3,8 +3,10 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import re
+import sqlite3
 import time
 import uuid
 from functools import wraps
@@ -45,6 +47,7 @@ from .reservations.team_reservations import TeamReservations, register_team_rese
 from .reservations.mail import MailService, register_mail_routes
 from .assistant.agent_api import AgentAPIService, register_agent_api_routes
 from .monitoring.resource_history import ResourceHistory
+from .monitoring.occupancy import OccupancyHistory, RETENTION as OCCUPANCY_RETENTION
 from .monitoring.resource_stats import ResourceStats
 from .monitoring.resource_stats_routes import register_resource_history_routes
 from .monitoring.infra_assistant import InfraAssistant, register_assistant_routes
@@ -208,6 +211,7 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
     mail = MailService(store, email_credential_store if email_credential_store is not None else create_credential_store('InfraWorkbench/mail/'))
     agent_api = AgentAPIService(store, agent_credential_store if agent_credential_store is not None else create_credential_store('InfraWorkbench/agent/'))
     resource_history = ResourceHistory(store)
+    occupancy = OccupancyHistory(store)
     resource_stats = ResourceStats(store)
     reservations = ReservationBook(store, mail, max_sample_gap=max(30, refresh_interval + 15))
     snapshots, locks = {}, {}
@@ -339,7 +343,9 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
                     parts = row.split(None, 1)
                     if len(parts) == 2:
                         users[parts[0]] = parts[1]
+                history_devices = []
                 for device in devices:
+                    history_processes = []
                     for proc in device['processes']:
                         pid = str(proc['pid'])
                         regular = raw.get('process_details', {}).get(pid, {})
@@ -358,6 +364,13 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
                                 proc['container'] = dict(container, name=plain_container['name'])
                         if not metadata:
                             proc['user'] = users.get(str(proc['pid']))
+                        ticks = metadata.get('start_ticks')
+                        started = None
+                        if (str(ticks).isdigit() and raw.get('ticks_per_second', 0) > 0
+                                and isinstance(raw.get('boot_time'), (int, float))):
+                            started = raw['boot_time'] + int(ticks) / raw['ticks_per_second']
+                        history_processes.append(dict(proc, start_ticks=ticks, process_started_at=started))
+                    history_devices.append(dict(device, processes=history_processes))
                 snap = dict(host_id=host_id, status='online', collected_at=time.time(), devices=devices,
                             ports=parse_ports(raw['ports']), system=raw.get('system'), error=None, error_stage=None,
                             login_user=raw.get('login_user'), tmux=raw.get('tmux'),
@@ -367,6 +380,7 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
                 snap['sections'] = sections
                 snapshots[host_id] = snap
                 resource_history.observe(host, snap)
+                occupancy.observe(host, dict(snap, boot_id=raw.get('boot_id'), devices=history_devices))
                 resource_stats.observe(host, snap, collection_started_at=collection_started_at, refresh_interval=refresh_interval)
                 reservations.observe(host_id, snap)
                 observe_groups(host_id)
@@ -400,6 +414,7 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
                 snapshots[host_id] = dict(partial, host_id=host_id, status='error', error=message, error_stage=stage,
                                          devices=previous.get('devices', []), collected_at=previous.get('collected_at'))
                 resource_history.observe(host, snapshots[host_id])
+                occupancy.observe(host, snapshots[host_id])
                 resource_stats.observe(host, snapshots[host_id], collection_started_at=collection_started_at, refresh_interval=refresh_interval)
                 reservations.observe(host_id, snapshots[host_id])
                 observe_groups(host_id)
@@ -494,9 +509,18 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
                         logging.exception('Group reservation expiration check failed')
                     await asyncio.sleep(1)
             group_task=asyncio.create_task(expire_group_reservations()) if start_poll else None
+            def prune_history():
+                result = resource_stats.prune_batch(1000)
+                if not result['more']:
+                    try:
+                        occupancy.cleanup()
+                    except sqlite3.Error:
+                        logging.exception('Occupancy history cleanup failed')
+                return result
+
             async def maintain_resource_history():
                 while True:
-                    pruning=asyncio.create_task(asyncio.to_thread(resource_stats.prune_batch, 1000))
+                    pruning=asyncio.create_task(asyncio.to_thread(prune_history))
                     try:
                         result=await asyncio.shield(pruning)
                     except asyncio.CancelledError:
@@ -586,6 +610,23 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
     app.state.resource_stats = resource_stats
     register_group_reservation_routes(app, app.state.group_reservations)
     register_resource_history_routes(app, resource_stats, lambda: hosts)
+
+    @app.get('/api/occupancy-history')
+    async def occupancy_history(start: float, end: float):
+        now = time.time()
+        if not (math.isfinite(start) and math.isfinite(end) and start < end):
+            raise HTTPException(400, '无效的占用时段 / Invalid occupancy interval')
+        start, end = max(start, now - OCCUPANCY_RETENTION), min(end, now)
+        try:
+            ids = [host['id'] for host in hosts]
+            if ids and start < end:
+                result = await asyncio.to_thread(occupancy.query, ids, start, end, now=now)
+            else:
+                result = dict(start=end, end=end, rows=[], coverage=[])
+            return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+        except sqlite3.Error:
+            raise HTTPException(503, '无法读取占卡历史 / Occupancy history unavailable') from None
+
     from .assistant.skill_service import SkillService
     from .assistant.skill_routes import register_skill_routes
     app.state.skills = SkillService(store)

@@ -1,5 +1,6 @@
 import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -121,8 +122,9 @@ def test_api_attaches_details_to_device_without_losing_gpu_occupation(tmp_path):
     async def run(host, command, source=None):
         raw = dict(kind='GPU', metrics=dict(code=0, out='0, GPU-1, RTX, 24564, 23819, 0, 39'),
                    processes=dict(code=0, out='GPU-1, 4308, VLLM::Worker, 23796'),
+                   boot_id='boot-a', boot_time=1700000000, ticks_per_second=100,
                    users=dict(code=0, out='4308 labadmin'), ports=dict(code=0, out=''),
-                   process_details={'4308':dict(pid=4308, user='labadmin', uid=1001, parent_pid=4000,
+                   process_details={'4308':dict(pid=4308, user='labadmin', uid=1001, parent_pid=4000, start_ticks='3200',
                        cwd='/data/project', host_cwd='/home/alice/project', container={'runtime':'docker', 'host_cwd_status':'mapped'},
                        executable='/opt/venv/bin/python', command='python train.py',
                        detail_status='ok', identity_verified=True, errors={})})
@@ -135,6 +137,28 @@ def test_api_attaches_details_to_device_without_losing_gpu_occupation(tmp_path):
         assert p['host_cwd'] == '/home/alice/project' and p['container']['runtime'] == 'docker'
         assert p['memory_used'] == 23796*1024**2
         assert p['executable'] == '/opt/venv/bin/python'
+        assert 'start_ticks' not in p
+        now = time.time()
+        url = '/api/occupancy-history'
+        assert client.get(url, params={'start': now, 'end': now-10}).status_code == 400
+        response = client.get(url, params={'start': now-10*86400, 'end': now+10})
+        assert response.headers['cache-control'] == 'no-store'
+        history = response.json()
+        assert history['start'] >= now-7*86400
+        row, = history['rows']
+        assert row['host_id'] == 'gpu' and row['device_id'] == '0'
+        assert row['pid'] == 4308 and row['process_started_at'] == 1700000032
+        assert row['memory_peak'] == p['memory_used'] and row['user'] == 'labadmin'
+        assert row['command'] == 'python train.py'
+        assert row['container']['runtime'] == 'docker'
+        assert row['status'] == 'active'
+        async def offline(*args, **kwargs):
+            return 255, '', 'offline'
+        app.state.ssh.run = offline
+        client.post('/api/hosts/gpu/refresh', headers={'X-IWB':'1'})
+        result = client.get(url, params={'start': now-60, 'end': time.time()}).json()
+        assert result['rows'][0]['status'] == 'unknown'
+        assert result['rows'][0]['released_at'] is None
 
 
 def test_fast_process_details_check_identity_without_reading_heavy_fields(tmp_path, monkeypatch):

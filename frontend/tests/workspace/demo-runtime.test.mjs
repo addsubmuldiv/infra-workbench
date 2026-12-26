@@ -150,3 +150,11 @@ test('team GPU reservations use only the simulated shared directory',async()=>{
  demo.reset();
  assert.equal((await view(demo)).items.length,1);
 });
+test('occupancy history stays inside the demo and clips observations to the requested period',async()=>{
+ const demo=createDemoRuntime(),end=Date.now()/1000,start=end-86400;
+ const result=await (await demo.fetch(`/api/occupancy-history?start=${start}&end=${end}`)).json();
+ assert.ok(result.rows.some(r=>r.status==='released'&&r.longest_low_seconds>=1800));
+ assert.ok(result.rows.some(r=>r.status==='active'&&r.container?.name==='demo-training'));
+ assert.ok(result.rows.every(r=>r.host_id.startsWith('demo-')&&r.start>=start&&r.last_seen<=end));
+ assert.ok(result.coverage.every(r=>r.host_id!=='demo-offline'&&r.host_id!=='demo-gpu-stale'));
+});

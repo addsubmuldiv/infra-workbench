@@ -30,8 +30,8 @@ GROUPS = {
         'monitoring/test_collection_scheduling monitoring/test_live_collection monitoring/test_probe_cache monitoring/test_probe_cache_remote '
         'monitoring/test_probe_timeouts monitoring/test_refresh_settings monitoring/test_system_metrics monitoring/test_resource_stats '
         'monitoring/test_history_time_ranges monitoring/test_find_hosts monitoring/test_fleet_schedule monitoring/test_fleet_roundtrips '
-        'monitoring/test_process_details monitoring/test_command_probe monitoring/test_agent_query monitoring/test_infra_assistant',
-        'monitoring/overview monitoring/host-usage monitoring/resourceHistory monitoring/stateChanges monitoring/infraAssistant'),
+        'monitoring/test_process_details monitoring/test_command_probe monitoring/test_agent_query monitoring/test_infra_assistant monitoring/test_occupancy',
+        'monitoring/overview monitoring/host-usage monitoring/resourceHistory monitoring/stateChanges monitoring/infraAssistant monitoring/occupancy'),
     'hosts': group(
         'hosts/test_host_alias hosts/test_server_import hosts/test_server_import_aliases hosts/test_server_import_matching '
         'hosts/test_server_import_routes hosts/test_import_host_keys hosts/test_clusters hosts/test_cluster_integration',

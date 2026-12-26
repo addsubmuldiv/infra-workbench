@@ -409,7 +409,10 @@ def main():
     if slow:
         result['tmux'] = tmux_sessions()
     try:
-        process_cutoff_ticks = int(float(read_text('/proc/uptime').split()[0])*os.sysconf('SC_CLK_TCK'))
+        ticks_per_second = os.sysconf('SC_CLK_TCK')
+        uptime = float(read_text('/proc/uptime').split()[0])
+        process_cutoff_ticks = int(uptime*ticks_per_second)
+        result.update(boot_time=time.time()-uptime, ticks_per_second=ticks_per_second)
     except (OSError, ValueError, IndexError, AttributeError):
         process_cutoff_ticks = None
     result['process_cutoff_ticks'] = process_cutoff_ticks

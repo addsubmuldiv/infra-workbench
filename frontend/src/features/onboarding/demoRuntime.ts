@@ -40,6 +40,31 @@ function initialHosts(){return [
     system:h.offline?null:{cpu_percent:h.busy?68:6,cpu_cores:64,memory:{memory_total:256*GiB,memory_used:32*GiB,memory_available:224*GiB}},
     devices:Array.from({length:h.count},(_,i)=>device(i,h.kind,i<h.busy,h.model,h.memory))}};
  })}
+function demoOccupancy(hosts:ReturnType<typeof initialHosts>,params:URLSearchParams,at:number){
+ const start=Math.max(at-7*86400,Number(params.get('start'))),end=Math.min(at,Number(params.get('end')));
+ if(!Number.isFinite(start)||!Number.isFinite(end)||start>=end)return blocked();
+ const rows=[],coverage=[];
+ for(const host of hosts){
+  if(!host.snapshot.fresh)continue;
+  for(const card of host.snapshot.devices){
+   const key={host_id:host.id,device_id:card.id,kind:card.kind};
+   coverage.push({...key,start,end});
+   const current=card.processes[0];
+   const proc=current??device(Number(card.id),card.kind,true).processes[0];
+   const since=at-(current?4:6)*3600,until=current?at:at-5*3600;
+   const first=Math.max(start,since),last=Math.min(end,until);
+   if(last<=first)continue;
+   const duration=last-first,util=current?card.utilization:3;
+   rows.push({...key,...proc,alias:host.alias,address:host.target,device_name:card.name,uuid:card.uuid,
+    display_id:card.id,start:first,last_seen:last,process_started_at:since-10,duration,samples:Math.ceil(duration/30),
+    released_at:until<end?until:null,status:until<end?'released':'active',shared:false,
+    memory_avg:proc.memory_used,memory_last:proc.memory_used,memory_peak:proc.memory_used,
+    utilization_avg:util,utilization_peak:util,zero_seconds:0,longest_zero_seconds:0,
+    low_seconds:util<10?duration:0,longest_low_seconds:util<10?duration:0});
+  }
+ }
+ return json({start,end,rows,coverage});
+}
 const initialClusters=():Cluster[]=>[
  {id:'demo-gpu',name:'GPU Training',revision:1,host_ids:['demo-gpu-free','demo-gpu-busy','demo-gpu-stale']},
  {id:'demo-ascend',name:'Ascend Lab',revision:1,host_ids:['demo-npu','demo-npu-free']},
@@ -116,6 +141,7 @@ export function createDemoRuntime(){
     }
     return blocked();
    }
+   if(path==='/occupancy-history'&&method==='GET')return demoOccupancy(hosts,url.searchParams,now());
    if(path==='/resource-history'&&method==='GET'){const result=demoHistory(hosts,url.searchParams,now());return result?json(result):blocked()}
   if(path==='/settings/refresh'&&method==='PUT'){interval=Number(body.interval_seconds)||MONITORING_REFRESH_INTERVAL_SECONDS;return json({interval_seconds:interval})}
   if(path==='/settings/mail'&&method==='GET')return json({enabled:false,host:'',port:465,security:'ssl',username:'',sender:'',recipients:[],can_remember:false,has_password:false,password_saved:false,credential_error:'',last_test:null,last_delivery:null,reservation_available:false});

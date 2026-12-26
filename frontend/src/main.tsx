@@ -4,6 +4,7 @@ import {TunnelManagerButton} from './features/hosts/TunnelManager';
 import {TunnelPortConflictPrompt} from './features/hosts/TunnelPortConflictPrompt';
 import {HostAliasDialog} from './features/hosts/HostAliasDialog';
 import {GroupReservations,type GroupDraft} from './features/reservations/GroupReservations';
+import {OccupancyHistory} from './features/occupancy/OccupancyHistory';
 import {ResourceHistory} from './features/monitoring/ResourceHistory';
 import {ClusterTarget} from './features/hosts/ClusterTarget';
 import {ClusterSidebar} from './features/hosts/ClusterSidebar';
@@ -99,6 +100,9 @@ async function api(path:string,method='GET',body?:unknown,signal?:AbortSignal){
   if(!response.ok) throw new Error(typeof data.detail==='string'?data.detail:ui("操作失败"));
   return data;
 }
+function loadOccupancy(start:number,end:number,signal:AbortSignal){
+  return api(`/occupancy-history?start=${start}&end=${end}`,'GET',undefined,signal);
+}
 function isEligible(d:Device,min:number,clear:boolean){return d.memory_free>=min*1024**3&&(!clear||(d.processes_known&&d.processes.length===0))&&d.health!=='Alarm'}
 function Badge({children,tone='muted'}:{children:React.ReactNode;tone?:string}){return <span className={'badge '+tone}>{children}</span>}
 
@@ -145,6 +149,7 @@ function App(){
   const broadcast=isDemo?undefined:state.wall_broadcasts?.[0];
   const [reservationDraft,setReservationDraft]=useState<ReservationDraft|null>(null);
   const [groupDraft,setGroupDraft]=useState<GroupDraft|null>(null);
+  const [occupancy,setOccupancy]=useState<{host?:string;device?:string;kind?:string}|null>(null);
   const [historyHostIds,setHistoryHostIds]=useState<string[]|undefined>(undefined);
   const [pendingLocation,setPendingLocation]=useState(()=>hostLocationFromHash(location.hash));
   const [preferences,setPreferences]=useState(()=>loadPreferences(browserStorage()));
@@ -606,7 +611,8 @@ function App(){
     </div></div>}
     {page==='settings'&&(isDemo?<div data-tour-panel="settings"><LanguageSettings/><DemoSettings/></div>:<RenderBoundary fallback={<RenderFailure title={tr("设置暂时无法打开","Settings could not open")}/>}><React.Suspense fallback={<p role="status">{ui("正在加载设置…")}</p>}><SettingsPage showHostAddresses={showHostAddresses} onShowHostAddressesChange={setShowHostAddresses} wallBroadcastSettings={state.wall_broadcast_settings} wallBroadcastPending={busy==='wall-broadcast'} onWallBroadcastChange={setWallBroadcastEnabled}/></React.Suspense></RenderBoundary>)}
 
-    {page==='history'&&<ResourceHistory hosts={state.hosts} initialHostIds={historyHostIds}/>}
+    {page==='history'&&<ResourceHistory hosts={state.hosts} initialHostIds={historyHostIds} onOccupancy={()=>setOccupancy({})}/>}
+    {occupancy&&<OccupancyHistory hosts={state.hosts.map(h=>({id:h.id,name:h.alias||h.target}))} initialHostId={occupancy.host} initialDeviceId={occupancy.device} initialKind={occupancy.kind} load={loadOccupancy} onClose={()=>setOccupancy(null)}/>}
     {page==='reservations'&&<GroupReservations hosts={state.hosts} draft={groupDraft} onDraft={setGroupDraft} refreshKey={isDemo?state.events.length:undefined}/>}
     {page==='reservations'&&<Reservations items={state.reservations} create={()=>setReservationDraft({})} edit={item=>setReservationDraft(draftFromReservation(item,true))} rebook={item=>setReservationDraft(draftFromReservation(item,false))} locate={locateReservation} remove={async(id)=>{await api('/reservations/'+id,'DELETE');await load()}} toggleNotifications={toggleNotifications} notify={notify}/>}
     <footer className="page-footer"><span><ShieldCheck size={13}/>{tr('私钥和密码保存在本机','Private keys and passwords stay on this computer')}</span><span aria-label={tr("软件版本","Software version")}>v<DesktopVersion/> · LOCAL WORKSPACE / {new Date().getFullYear()}</span></footer></div></main>
@@ -649,7 +655,7 @@ function App(){
         }
         await load();
       }} notify={setNotice}/>}
-    {detail&&<DeviceDrawerFrame onClose={()=>{setDetail(null);setCheck(null)}}><section className="drawer" role="dialog" aria-label={ui("设备详情")} onClick={e=>e.stopPropagation()}><div className="drawer-heading"><div className="eyebrow">DEVICE INSPECTOR</div><button className="icon-button" aria-label={ui("关闭设备详情")} onClick={()=>{setDetail(null);setCheck(null)}}><X size={20}/></button></div><h2>{detailHost?.target}</h2><p className="subtle">{detailDevice?.kind} {detailDevice?displayId(detailDevice):''} · {detailDevice?.name}{detailDevice?.physical_id!=null&&tr(` · 卡 ${detailDevice.card_id} / 芯片 ${detailDevice.chip_id}`,` · Card ${detailDevice.card_id} / chip ${detailDevice.chip_id}`)}</p>{detailDevice&&<><div className="detail-metrics"><div>{ui("剩余显存")}<strong>{gib(detailDevice.memory_free)} <small>GiB</small></strong></div><div>{ui("计算利用率")}<strong>{detailDevice.utilization??'—'}<small>%</small></strong></div></div><h3>{ui("计算进程 ")}<Badge>{detailDevice.processes.length}</Badge></h3>{!detailDevice.processes_known?<div className="error-banner">{ui("进程信息无法完整读取，不能确认空闲。")}</div>:detailDevice.processes.length===0?<p className="subtle">{ui("采集工具未报告可见计算进程。")}</p>:detailDevice.processes.map(p=><React.Fragment key={p.pid}>{p.details_collected_at&&<p className="subtle">{tr("进程详情采样：","Process details sampled: ")}{clock(p.details_collected_at)}</p>}<ProcessDetails process={p} onCopy={text=>navigator.clipboard.writeText(text).then(()=>setNotice(ui("已复制"))).catch(()=>setNotice(ui("复制失败，可手动选择文本复制")))}/></React.Fragment>)}<button className="secondary wide" onClick={()=>toggle(detail.host,detail.device)}><Check size={15}/>{(selected[detail.host]||[]).includes(detail.device)?ui("取消选择此设备"):ui("选择此设备")}</button></>}{check&&<div className={'check-result '+(check.status==='PASS'?'pass':'')}><h3><ShieldCheck size={18}/>{ui("检查结果：")}{check.status}</h3>{check.reasons.map((r,i)=><p key={i}>{r}</p>)}</div>}<div className="drawer-note">{ui("数据来自最近一次采集。进程不可见时会明确标记，检查结果不构成资源预留。")}</div></section></DeviceDrawerFrame>}
+    {detail&&<DeviceDrawerFrame onClose={()=>{setDetail(null);setCheck(null)}}><section className="drawer" role="dialog" aria-label={ui("设备详情")} onClick={e=>e.stopPropagation()}><div className="drawer-heading"><div className="eyebrow">DEVICE INSPECTOR</div><button className="icon-button" aria-label={ui("关闭设备详情")} onClick={()=>{setDetail(null);setCheck(null)}}><X size={20}/></button></div><h2>{detailHost?.target}</h2><p className="subtle">{detailDevice?.kind} {detailDevice?displayId(detailDevice):''} · {detailDevice?.name}{detailDevice?.physical_id!=null&&tr(` · 卡 ${detailDevice.card_id} / 芯片 ${detailDevice.chip_id}`,` · Card ${detailDevice.card_id} / chip ${detailDevice.chip_id}`)}</p><button className="secondary wide" onClick={()=>{setOccupancy({...detail,kind:detailDevice?.kind});setDetail(null);setCheck(null)}}><History size={15}/>{tr('查看占用历史','View occupancy history')}</button>{detailDevice&&<><div className="detail-metrics"><div>{ui("剩余显存")}<strong>{gib(detailDevice.memory_free)} <small>GiB</small></strong></div><div>{ui("计算利用率")}<strong>{detailDevice.utilization??'—'}<small>%</small></strong></div></div><h3>{ui("计算进程 ")}<Badge>{detailDevice.processes.length}</Badge></h3>{!detailDevice.processes_known?<div className="error-banner">{ui("进程信息无法完整读取，不能确认空闲。")}</div>:detailDevice.processes.length===0?<p className="subtle">{ui("采集工具未报告可见计算进程。")}</p>:detailDevice.processes.map(p=><React.Fragment key={p.pid}>{p.details_collected_at&&<p className="subtle">{tr("进程详情采样：","Process details sampled: ")}{clock(p.details_collected_at)}</p>}<ProcessDetails process={p} onCopy={text=>navigator.clipboard.writeText(text).then(()=>setNotice(ui("已复制"))).catch(()=>setNotice(ui("复制失败，可手动选择文本复制")))}/></React.Fragment>)}<button className="secondary wide" onClick={()=>toggle(detail.host,detail.device)}><Check size={15}/>{(selected[detail.host]||[]).includes(detail.device)?ui("取消选择此设备"):ui("选择此设备")}</button></>}{check&&<div className={'check-result '+(check.status==='PASS'?'pass':'')}><h3><ShieldCheck size={18}/>{ui("检查结果：")}{check.status}</h3>{check.reasons.map((r,i)=><p key={i}>{r}</p>)}</div>}<div className="drawer-note">{ui("数据来自最近一次采集。进程不可见时会明确标记，检查结果不构成资源预留。")}</div></section></DeviceDrawerFrame>}
     {!isDemo&&<FirstRunGuide ready={state.server_time>0} hasHosts={state.hosts.length>0} onAddMachine={()=>setAdding(true)}/>}
     {isDemo&&<DemoGuide onStepChange={showDemoStep} onReset={()=>{location.hash='overview';location.reload()}} onFinishTraining={()=>{demoRuntime!.finishTraining();void load()}}/>}
     {broadcast&&<WallBroadcastDialog key={broadcast.id} broadcast={broadcast} onAcknowledge={()=>acknowledgeBroadcast(broadcast.id)}/>}
