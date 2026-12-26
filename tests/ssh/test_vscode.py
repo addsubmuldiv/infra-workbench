@@ -1,8 +1,10 @@
 import asyncio
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -276,6 +278,13 @@ def test_connect_prepares_vscode_key_and_existing_hosts_get_it_on_open(tmp_path,
     if system_defaults:
         system_config = tmp_path / 'ssh_config'
         system_config.write_text('Host *\n    SendEnv LANG LC_*\n', encoding='utf-8')
+        if os.name == 'nt':
+            # OpenSSH rejects Include files inheriting pytest's OWNER RIGHTS ACE.
+            # Cover the replacement config created by the exporter as well.
+            user = subprocess.check_output(['whoami'], text=True).strip()
+            for path, grant in ((config.parent, ':(OI)(CI)F'), (system_config, ':F')):
+                subprocess.run(['icacls', str(path), '/inheritance:r', '/grant:r', user + grant],
+                               capture_output=True, check=True)
         default_config = tmp_path / 'combined_config'
         resolve = ssh.config_details
 
