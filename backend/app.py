@@ -365,11 +365,11 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
                         if not metadata:
                             proc['user'] = users.get(str(proc['pid']))
                         ticks = metadata.get('start_ticks')
-                        started = None
+                        process_started_at = None
                         if (str(ticks).isdigit() and raw.get('ticks_per_second', 0) > 0
                                 and isinstance(raw.get('boot_time'), (int, float))):
-                            started = raw['boot_time'] + int(ticks) / raw['ticks_per_second']
-                        history_processes.append(dict(proc, start_ticks=ticks, process_started_at=started))
+                            process_started_at = raw['boot_time'] + int(ticks) / raw['ticks_per_second']
+                        history_processes.append(dict(proc, start_ticks=ticks, process_started_at=process_started_at))
                     history_devices.append(dict(device, processes=history_processes))
                 snap = dict(host_id=host_id, status='online', collected_at=time.time(), devices=devices,
                             ports=parse_ports(raw['ports']), system=raw.get('system'), error=None, error_stage=None,
