@@ -260,6 +260,29 @@ def test_identical_payload_compaction_preserves_evidence(tmp_path):
     assert stats.query(['a'],105,125,now=125)['sample_count']==2
 
 
+def test_startup_backfills_only_observations_without_evidence(tmp_path):
+    store = Store(tmp_path/'stats.db')
+    stats = ResourceStats(store)
+    stats.observe({'id':'a'}, sample(device()), now=100)
+    stats.observe({'id':'a'}, sample(device()), now=110)
+    stats.observe({'id':'b'}, sample(device()), now=100, collection_started_at=97)
+    stats.close()
+    # Simulate a legacy observation alongside a compressed one with two samples.
+    with store.db:
+        store.db.execute("DELETE FROM resource_observation_evidence WHERE host_id='b'")
+    for _ in range(2):
+        restarted = ResourceStats(store)
+        rows = store.db.execute("""
+            SELECT e.host_id,e.sequence,e.observed_at,e.collection_started_at,e.fresh_until
+            FROM resource_observation_evidence e JOIN resource_observations o
+              ON o.id=e.observation_id AND o.host_id=e.host_id
+            ORDER BY e.host_id,e.sequence
+        """).fetchall()
+        assert rows == [('a',1,100,100,150), ('a',2,110,110,160), ('b',1,100,97,147)]
+        restarted.close()
+    store.db.close()
+
+
 def test_prune_batch(tmp_path):
     stats=ResourceStats(Store(tmp_path/'stats.db'))
     stats.observe({'id':'a'},sample(device()),now=100)

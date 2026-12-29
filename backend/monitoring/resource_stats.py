@@ -133,7 +133,17 @@ class ResourceStats:
             store.db.execute('CREATE INDEX IF NOT EXISTS resource_evidence_host_time ON resource_observation_evidence(host_id,observed_at)')
             store.db.execute('CREATE INDEX IF NOT EXISTS resource_evidence_span ON resource_observation_evidence(observation_id)')
             store.db.execute('CREATE INDEX IF NOT EXISTS resource_evidence_time ON resource_observation_evidence(observed_at,id)')
-            store.db.execute('INSERT INTO resource_observation_evidence(observation_id,host_id,sequence,observed_at,collection_started_at,fresh_until) SELECT id,host_id,sequence,observed_at,collection_started_at,fresh_until FROM resource_observations WHERE NOT EXISTS (SELECT 1 FROM resource_observation_evidence WHERE observation_id=resource_observations.id)')
+            # Check IDs in the narrow time index before fetching any rows. A table
+            # scan reads gigabytes of device JSON even when nothing needs backfill.
+            store.db.execute("""
+                INSERT INTO resource_observation_evidence
+                    (observation_id,host_id,sequence,observed_at,collection_started_at,fresh_until)
+                SELECT o.id,o.host_id,o.sequence,o.observed_at,o.collection_started_at,o.fresh_until
+                FROM resource_observations AS o INDEXED BY resource_observations_time
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM resource_observation_evidence WHERE observation_id=o.id
+                )
+            """)
             store.db.execute('INSERT INTO resource_recording_runs VALUES (?,?,NULL)',(self.run_id,time.time()))
 
     def observe(self, host, snapshot, collection_started_at=None, now=None, refresh_interval=10):
