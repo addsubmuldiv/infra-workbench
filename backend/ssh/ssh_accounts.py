@@ -95,6 +95,17 @@ def register_ssh_account_routes(app, passwords, find, serialize, replace_host, v
                     pass
         return JSONResponse(summary, headers={'Cache-Control': 'no-store'})
 
+    @app.post(prefix + '/{account_id}/reveal')
+    @serialize
+    async def reveal_login(host_id: str, account_id: str):
+        login = resolve_ssh_account(find(host_id), account_id)
+        try:
+            value = await passwords.get(login)
+        except AgentError as exc:
+            raise HTTPException(400, exc.message, headers={'Cache-Control': 'no-store'}) from None
+        return JSONResponse({key: value[key] for key in ('hostname', 'port', 'user', 'password')},
+                            headers={'Cache-Control': 'no-store'})
+
     @app.post(prefix)
     @serialize
     async def add_account(host_id: str, body: AddAccount):

@@ -1,5 +1,5 @@
-import React, {useEffect, useState} from 'react';
-import {KeyRound, Plus} from 'lucide-react';
+import React, {useEffect, useRef, useState} from 'react';
+import {Copy, Eye, EyeOff, KeyRound, Plus} from 'lucide-react';
 import {t, useLocale} from '../../shared/i18n';
 import {ModalDialog} from '../../shared/ModalDialog';
 import {sshAccountUrl, sshLoginRequest, type SSHLogin, type SSHLoginSettings} from './sshLogins';
@@ -8,6 +8,33 @@ import './sshAccounts.css';
 type Account = SSHLogin & {password_saved: boolean | null; can_remember: boolean; error?: string | null};
 type Settings = Omit<SSHLoginSettings, 'accounts'> & {accounts: Account[]};
 type Edit = {kind: 'add'} | {kind: 'password' | 'remove' | 'forget'; account: Account};
+type LoginDetails = {hostname: string; port: number; user: string; password: string};
+
+function connectionText(login: LoginDetails) {
+  return [
+    t('地址', 'Host') + ': ' + login.hostname,
+    t('端口', 'Port') + ': ' + login.port,
+    t('账号', 'Username') + ': ' + login.user,
+    t('密码', 'Password') + ': ' + login.password,
+  ].join('\n');
+}
+
+async function copyLogin(text: Promise<string>) {
+  try {
+    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+      // WebKit requires starting the clipboard write during the click itself.
+      const blob = text.then(value => new Blob([value], {type: 'text/plain'}));
+      await Promise.all([blob, navigator.clipboard.write([new ClipboardItem({'text/plain': blob})])]);
+    } else {
+      const value = await text;
+      await navigator.clipboard.writeText(value);
+    }
+  } catch {
+    // Preserve errors from the credential store, never echo clipboard contents.
+    await text;
+    throw new Error(t('复制失败，请检查剪贴板权限。', 'Copy failed. Check clipboard permissions.'));
+  }
+}
 
 function label(account: SSHLogin) {
   return account.user ?? t('使用 SSH 配置账号', 'Use SSH config user');
@@ -27,6 +54,9 @@ export function SSHAccountsDialog({host, close, updated}: {
   const [password, setPassword] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  const [revealed, setRevealed] = useState<{id: string; password: string}>();
+  const [copied, setCopied] = useState<{id: string; message: string}>();
+  const request = useRef(0);
   const base = '/api/hosts/' + encodeURIComponent(host.id);
   const endpoint = base + '/ssh-accounts';
 
@@ -41,7 +71,35 @@ export function SSHAccountsDialog({host, close, updated}: {
     return () => {active = false};
   }, [endpoint]);
 
+  useEffect(() => {
+    function hide() {
+      request.current++;
+      setRevealed(undefined);
+    }
+    window.addEventListener('blur', hide);
+    document.addEventListener('visibilitychange', hide);
+    return () => {
+      request.current++;
+      window.removeEventListener('blur', hide);
+      document.removeEventListener('visibilitychange', hide);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!revealed) return;
+    const timer = window.setTimeout(() => setRevealed(undefined), 15000);
+    return () => window.clearTimeout(timer);
+  }, [revealed]);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(undefined), 3000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
   function startEdit(next?: Edit) {
+    setRevealed(undefined);
+    setCopied(undefined);
     setEdit(next);
     setUser('');
     setPassword('');
@@ -50,11 +108,31 @@ export function SSHAccountsDialog({host, close, updated}: {
 
   async function act(operation: () => Promise<void>) {
     if (pending) return;
+    setRevealed(undefined);
+    setCopied(undefined);
     setPending(true);
     setError('');
     try { await operation() }
     catch (err) { setError(err instanceof Error ? err.message : String(err)) }
     finally { setPending(false) }
+  }
+
+  function accessLogin(id: string, action: 'show' | 'password' | 'connection') {
+    void act(async () => {
+      const current = ++request.current;
+      const login = sshLoginRequest<LoginDetails>(endpoint + '/' + encodeURIComponent(id) + '/reveal', 'POST');
+      if (action === 'show') {
+        const {password} = await login;
+        if (current === request.current) setRevealed({id, password});
+        return;
+      }
+      const text = login.then(value => {
+        if (current !== request.current) throw new Error(t('已取消复制', 'Copy cancelled'));
+        return action === 'password' ? value.password : connectionText(value);
+      });
+      await copyLogin(text);
+      setCopied({id, message: action === 'password' ? t('密码已复制', 'Password copied') : t('已复制连接信息（含密码）', 'Connection details copied with password')});
+    });
   }
 
   function savePreferences() {
@@ -140,7 +218,7 @@ export function SSHAccountsDialog({host, close, updated}: {
       </div>
       <ul className="ssh-account-list">
         {listed.map(account => <li key={account.id}>
-          <div>
+          <div className="ssh-account-name">
             <strong>{label(account)}</strong>
             <small>{account.password_saved === true ? t('密码已保存', 'Password saved') : account.password_saved === false
               ? t('未保存密码', 'No saved password') : t('未能读取密码状态', 'Password status unavailable')}</small>
@@ -156,8 +234,27 @@ export function SSHAccountsDialog({host, close, updated}: {
               {t('移除账号', 'Remove account')}
             </button>}
           </div>
+          {account.password_saved && <div className="ssh-account-access">
+            <button type="button" className="icon-button" disabled={pending || !!edit}
+              title={revealed?.id === account.id ? t('隐藏密码', 'Hide password') : t('显示密码 15 秒', 'Show password for 15 seconds')}
+              aria-label={(revealed?.id === account.id ? t('隐藏密码', 'Hide password') : t('显示密码', 'Show password')) + ' · ' + label(account)}
+              onClick={() => revealed?.id === account.id ? setRevealed(undefined) : accessLogin(account.id, 'show')}>
+              {revealed?.id === account.id ? <EyeOff size={16}/> : <Eye size={16}/>}
+            </button>
+            {revealed?.id === account.id && <code dir="ltr">{revealed.password}</code>}
+            <button type="button" className="text-button" disabled={pending || !!edit} onClick={() => accessLogin(account.id, 'password')}>
+              <Copy size={14}/>{t('复制密码', 'Copy password')}
+            </button>
+            <button type="button" className="text-button" disabled={pending || !!edit} onClick={() => accessLogin(account.id, 'connection')}>
+              <Copy size={14}/>{t('复制连接信息（含密码）', 'Copy connection details with password')}
+            </button>
+            {copied?.id === account.id && <small role="status">{copied.message}</small>}
+          </div>}
         </li>)}
       </ul>
+      {listed.some(account => account.password_saved) && <p className="subtle">
+        {t('连接信息包含地址、端口、账号和密码。复制后，密码可能保留在剪贴板历史中。', 'Connection details include the host, port, username and password. Copied passwords may remain in clipboard history.')}
+      </p>}
       {!canRemember && <p className="subtle">{t('此系统暂不支持保存 SSH 密码。', 'Saving SSH passwords is unavailable on this system.')}</p>}
     </>}
     {edit && <form className="ssh-account-editor" onSubmit={saveAccount}>

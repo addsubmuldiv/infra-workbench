@@ -6,7 +6,18 @@
 .ssh-account-list-heading, .ssh-account-list li { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 .ssh-account-list li { padding: 8px 0; border-top: 1px solid var(--line); }
 .ssh-account-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.ssh-account-name { min-width: 0; overflow-wrap: anywhere; }
+.ssh-account-access { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; width: 100%; }
+.ssh-account-access code {
+  min-width: 0; max-width: 100%; padding: 3px 8px; border-radius: 5px;
+  background: color-mix(in srgb, var(--accent-bg) 60%, var(--input)); color: var(--text);
+  font: inherit; font-size: 13px; font-weight: 400; line-height: 20px; font-variant-ligatures: none;
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+}
 .ssh-account-editor { display: grid; gap: 4px; }
+.ssh-account-editor input[type="password"] {
+  font-size: 13px; line-height: 18px; letter-spacing: 1px; padding-block: 9px;
+}
 .ssh-account-tool { display: inline-flex; align-items: center; }
 .ssh-account-tool button:first-child:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .ssh-account-tool button + button { margin-left: -1px; border-top-left-radius: 0; border-bottom-left-radius: 0; }

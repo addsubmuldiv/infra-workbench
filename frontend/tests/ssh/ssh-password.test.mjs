@@ -5,11 +5,12 @@ import fs from 'node:fs';
 import ts from 'typescript';
 import * as sshLogins from '../../src/features/hosts/sshLogins.ts';
 
-function harness(t, {fail = false} = {}) {
+function harness(t, {fail = false, clipboard = {}, ClipboardItem} = {}) {
   const values = [], effects = [], deps = [], calls = [];
   let slot = 0, tree, closed = 0, updated = 0, saved = true;
   const react = {
     createElement: (type, props, ...children) => ({type, props: {...props, children}}),
+    useRef: initial => values[slot++] ??= {current: initial},
     useState: initial => {
       const i = slot++;
       if (!(i in values)) values[i] = typeof initial === 'function' ? initial() : initial;
@@ -24,6 +25,9 @@ function harness(t, {fail = false} = {}) {
   globalThis.fetch = async (url, options = {}) => {
     calls.push({url, ...options});
     if (fail && options.method === 'POST') return {ok: false, json: async () => ({detail: '验证失败'})};
+    if (url.endsWith('/reveal')) return {ok: true, json: async () => ({
+      hostname: '192.0.2.10', port: 2222, user: 'root', password: ' fake:%@ $ ',
+    })};
     if (options.method === 'DELETE') saved = false;
     return {ok: true, json: async () => ({
       accounts: [{id: 'original', user: 'root', can_remember: true, password_saved: saved},
@@ -37,7 +41,11 @@ function harness(t, {fail = false} = {}) {
     compilerOptions: {module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true},
   }).outputText;
   const exports = {};
-  new Function('require', 'exports', js)(name => i18nMock(name) ?? (name === 'react' ? react : name === './sshLogins' ? sshLogins : {}), exports);
+  const window = new EventTarget(), timers = new Map();
+  window.setTimeout = (fn, ms) => timers.set(ms, fn);
+  new Function('require', 'exports', 'window', 'document', 'navigator', 'ClipboardItem', js)(
+    name => i18nMock(name) ?? (name === 'react' ? react : name === './sshLogins' ? sshLogins : {}),
+    exports, window, new EventTarget(), {clipboard}, ClipboardItem);
   const host = {id: 'example', target: 'example'};
   const render = () => {
     slot = 0;
@@ -51,12 +59,63 @@ function harness(t, {fail = false} = {}) {
   return {
     render, find, calls, get closed() {return closed}, get updated() {return updated},
     async ready() {render(); await settle(); render()},
-    click(label) {find(node => node.type === 'button' && node.props.children.includes(label)).props.onClick(); render()},
+    click(label) {find(node => node.type === 'button' && (node.props.children.includes(label) || node.props['aria-label'] === label)).props.onClick(); render()},
+    blur() {window.dispatchEvent(new Event('blur')); render()},
+    expire(ms) {timers.get(ms)(); render()},
     change(type, value) {find(node => node.type === type).props.onChange({target: {value}}); render()},
     async submit() {find(node => node.type === 'form').props.onSubmit({preventDefault(){}}); await settle(); render()},
     settle,
   };
 }
+
+test('saved password is fetched explicitly, hidden on blur or timeout and never shown after a late response', async t => {
+  const h = harness(t);
+  await h.ready();
+  const shown = () => h.find(node => node.type === 'code')?.props.children[0];
+  assert.equal(h.calls.length, 1);
+  assert.equal(shown(), undefined);
+  assert.equal(h.find(node => node.props?.['aria-label'] === '显示密码 · alice'), undefined);
+  for (const hide of [() => h.click('隐藏密码 · root'), () => h.blur(), () => h.expire(15000)]) {
+    h.click('显示密码 · root');
+    await h.settle(); h.render();
+    assert.equal(shown(), ' fake:%@ $ ');
+    hide();
+    assert.equal(shown(), undefined);
+  }
+  h.click('显示密码 · root');
+  h.blur();
+  await h.settle(); h.render();
+  assert.equal(shown(), undefined);
+});
+
+test('copy uses the resolved address and port, preserves the password, and does not reveal it', async t => {
+  const writes = [];
+  const h = harness(t, {
+    ClipboardItem: class {constructor(data) {this.data = data}},
+    clipboard: {async write([item]) {writes.push(await (await item.data['text/plain']).text())}},
+  });
+  await h.ready();
+  for (const label of ['复制密码', '复制连接信息（含密码）']) {
+    h.click(label);
+    await h.settle(); h.render();
+    const call = h.calls.at(-1);
+    assert.equal(call.url, '/api/hosts/example/ssh-accounts/original/reveal');
+    assert.equal(call.method, 'POST');
+    assert.equal(call.cache, 'no-store');
+    assert.equal(h.find(node => node.type === 'code'), undefined);
+    assert.ok(h.find(node => node.props?.role === 'status'));
+  }
+  assert.deepEqual(writes, [' fake:%@ $ ', '地址: 192.0.2.10\n端口: 2222\n账号: root\n密码:  fake:%@ $ ']);
+});
+
+test('clipboard errors do not display the password or report success', async t => {
+  const h = harness(t, {clipboard: {async writeText(value) {throw new Error(value)}}});
+  await h.ready();
+  h.click('复制密码');
+  await h.settle(); h.render();
+  assert.deepEqual(h.find(node => node.props?.role === 'alert').props.children, ['复制失败，请检查剪贴板权限。']);
+  assert.equal(h.find(node => node.props?.role === 'status'), undefined);
+});
 
 test('password update validates the selected account and clears the input', async t => {
   const h = harness(t);

@@ -64,6 +64,15 @@ def test_machine_keeps_independent_ssh_accounts_and_login_preferences(tmp_path):
         assert len(vault.values) == 3
         assert vault.values['machine']['password'] == 'root-example-password'
         assert 'example-password' not in client.get(path).text
+        reveal = path + '/' + deploy['id'] + '/reveal'
+        assert client.post(reveal).status_code == 403
+        assert client.post(reveal, headers={**headers, 'Origin': 'https://other.example'}).status_code == 403
+        assert 'example-password' not in client.get(reveal).text
+        assert client.post(path + '/unknown/reveal', headers=headers).status_code == 404
+        result = client.post(reveal, headers=headers).raise_for_status()
+        assert result.headers['cache-control'] == 'no-store'
+        assert result.json() == dict(hostname='compute.example', user='deploy', port=22,
+                                     password='deploy-example-password')
         browse = '/api/files/browse'
         params = {'host_id': 'machine', 'path': '~'}
         client.post(browse, headers=headers, json=params).raise_for_status()
@@ -76,6 +85,7 @@ def test_machine_keeps_independent_ssh_accounts_and_login_preferences(tmp_path):
                                       subprotocols=['iwb-terminal', ticket]) as terminal:
             assert terminal.receive_json() == {'user': 'deploy'}
         client.delete(path + '/' + deploy['id'], headers=headers).raise_for_status()
+        assert client.post(reveal, headers=headers).status_code == 404
         assert client.get(path).json()['interactive_account_id'] == deploy['id']
     restarted = create_app(tmp_path, start_poll=False, ssh_credential_store=vault)
     with TestClient(restarted) as client:
@@ -106,12 +116,17 @@ def test_password_save_get_delete_no_echo_and_identity_mismatch(tmp_path):
         got=asyncio.run(app.state.agent_service.call('get_ssh_password',{'host_id':'alphaid'}))
         assert got['data']['password']=='fake-only-password'
         address[0]='different.example'
+        reveal = '/api/hosts/alphaid/ssh-accounts/original/reveal'
+        changed = c.post(reveal, headers=headers)
+        assert changed.status_code == 400 and 'fake-only-password' not in changed.text
+        assert changed.headers['cache-control'] == 'no-store'
         from backend.common.agent_errors import AgentError
         import pytest
         with pytest.raises(AgentError,match='CREDENTIAL_IDENTITY_CHANGED') as mismatch:
             asyncio.run(app.state.agent_service.call('get_ssh_password',{'host_id':'alphaid'}))
         assert 'fake-only-password' not in str(mismatch.value)
         assert c.delete(path,headers=headers).json()['password_saved'] is False
+        assert c.post(reveal, headers=headers).status_code == 400
 
 def test_refresh_is_bounded_and_same_host_requests_share_one_collection(tmp_path):
     app=create_app(tmp_path,start_poll=False,ssh_credential_store=Vault())
