@@ -45,6 +45,17 @@
   font-size: 16px;
 }
 
+.wall-broadcast-sources {
+  width: 100%;
+}
+
+.wall-broadcast-sources dd {
+  flex-flow: row wrap;
+  gap: 4px 12px;
+  max-height: 16vh;
+  overflow: auto;
+}
+
 .wall-broadcast-message {
   max-height: 45vh;
   margin: 0;

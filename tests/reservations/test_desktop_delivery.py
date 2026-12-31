@@ -138,6 +138,9 @@ def test_windows_wall_burst_and_utf16_notification_limits():
 
     events = [dict(host=f'Node {i + 1}', message='x' * 100) for i in range(4)]
     received = []
+    grouped = dict(host='Node 1', sources=events, message='Maintenance')
+    deliver_wall_broadcasts([grouped], lambda *args: received.append(args))
+    assert received.pop() == ('机器广播 · 4 台机器', 'Maintenance', '#overview')
     deliver_wall_broadcasts(events, lambda *args: received.append(args))
     title, message, destination = received[0]
     assert title == '机器广播' and destination == '#overview'

@@ -2,6 +2,8 @@
 import asyncio
 from collections import Counter, deque
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
+import hashlib
+from itertools import chain
 import os
 import re
 import subprocess
@@ -18,6 +20,7 @@ _READY = b'IWB_WALL_READY'
 _COMMAND = ('exec /bin/sh -c \'mesg y >/dev/null 2>&1 && '
             'printf "\\nIWB_WALL_READY\\n" && while IFS= read -r line; do :; done\'')
 _MAX_BYTES = 8192
+_BATCH_SECONDS = 30
 _PADDED_LINE = re.compile(rb'(?m)^\r* {79}\r*\n')
 _BETWEEN_MESSAGES = re.compile(rb'(?<=\n)(?:\r* {79}\r*\n){2,}(?=[^\n]*\a\a\r*\n)')
 _TERMINAL_CODES = re.compile(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))')
@@ -103,9 +106,15 @@ async def read_broadcasts(reader, pending):
         # Require its bells so blank lines inside a message stay in the body.
         frames = _BETWEEN_MESSAGES.split(pending[:_MAX_BYTES])
         for index, frame in enumerate(frames):
-            message = broadcast_text(_PADDED_LINE.sub(b'\n', frame))
+            cleaned = _PADDED_LINE.sub(b'\n', frame)
+            message = broadcast_text(cleaned)
             if message:
-                yield message, truncated and index == len(frames) - 1
+                # wall's banner includes the sender, host and time. The bells
+                # identify it even when the remote system uses another locale.
+                first, _, rest = message.partition('\n')
+                has_banner = (b'\a\a' in cleaned.strip().partition(b'\n')[0]
+                              or first.startswith('Broadcast message from '))
+                yield message, truncated and index == len(frames) - 1, first if rest and has_banner else ''
         pending = b''
         if truncated:
             # Drain the remaining burst without turning it into more popups.
@@ -122,6 +131,7 @@ class WallBroadcasts:
         self.status = {}
         self.pending = deque(maxlen=64)
         self.desktop_pending = deque(maxlen=64)
+        self.recent = deque(maxlen=64)
         self.changed = asyncio.Event()
         self.connection_slots = asyncio.Semaphore(4)
 
@@ -130,6 +140,7 @@ class WallBroadcasts:
         if not enabled:
             self.pending.clear()
             self.desktop_pending.clear()
+            self.recent.clear()
         self.changed.set()
         self.publish()
 
@@ -155,6 +166,32 @@ class WallBroadcasts:
         self.desktop_pending.clear()
         return events
 
+    def receive(self, host, message, truncated, banner):
+        source = dict(host_id=host['id'], host=host.get('alias') or host['target'], target=host['target'])
+        body = message[len(banner):].lstrip('\n')
+        now = time.monotonic()
+        while self.recent and now - self.recent[0][0] >= _BATCH_SECONDS:
+            self.recent.popleft()
+        # Keep only a fingerprint after acknowledgement so late copies don't
+        # reopen a dismissed popup. Identical truncated prefixes prove nothing.
+        fingerprint = None if truncated else hashlib.sha256(body.encode()).digest()
+        event_id = next((eid for _, key, eid in self.recent if key == fingerprint), None)
+        if event_id:
+            event = next((item for item in chain(self.pending, self.desktop_pending) if item['id'] == event_id), None)
+            if event and not any(item['host_id'] == host['id'] for item in event['sources']):
+                event['sources'].append(dict(**source, banner=banner))
+                event['message'] = body
+                self.publish()
+            return
+
+        event = dict(id=uuid.uuid4().hex, **source, created=time.time(), message=message,
+                     truncated=truncated, sources=[dict(**source, banner=banner)])
+        if fingerprint is not None:
+            self.recent.append((now, fingerprint, event['id']))
+        self.pending.append(event)
+        self.desktop_pending.append(event)
+        self.publish()
+
     async def listen(self, host):
         host_id = host['id']
         delay = 3
@@ -167,17 +204,12 @@ class WallBroadcasts:
                         pending = await asyncio.wait_for(wait_ready(reader), 15)
                     self.set_status(host_id, 'listening')
                     delay = 3
-                    async for message, truncated in read_broadcasts(reader, pending):
+                    async for message, truncated, banner in read_broadcasts(reader, pending):
                         current = next((item for item in self.hosts if item['id'] == host_id), None)
                         if (not self.enabled or current is None
                                 or self.identity(current) != self.identity(host)):
                             return
-                        event = dict(id=uuid.uuid4().hex, host_id=host_id,
-                                     host=current.get('alias') or current['target'], target=current['target'],
-                                     created=time.time(), message=message, truncated=truncated)
-                        self.pending.append(event)
-                        self.desktop_pending.append(event)
-                        self.publish()
+                        self.receive(current, message, truncated, banner)
             except Exception:
                 # Background failures are reflected in status, without retaining
                 # command output or potentially sensitive SSH diagnostics.

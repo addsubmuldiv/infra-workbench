@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
@@ -22,11 +23,78 @@ def test_wall_channel_splits_consecutive_broadcasts_and_ignores_startup_output()
         reader.feed_data(payload[38:])
         reader.feed_eof()
         assert [event async for event in wall_broadcasts.read_broadcasts(reader, remaining)] == [
-            ('Broadcast message from ops\n\nMaintenance\n\n\nPlan ahead', False),
-            ('Broadcast message from ops\n\n第二条广播', False),
+            ('Broadcast message from ops\n\nMaintenance\n\n\nPlan ahead', False, 'Broadcast message from ops'),
+            ('Broadcast message from ops\n\n第二条广播', False, 'Broadcast message from ops'),
         ]
 
     asyncio.run(run())
+
+
+def test_wall_batch_uses_body_and_one_ack_for_eight_machines():
+    async def run():
+        service = wall_broadcasts.WallBroadcasts([], None, lambda: None, enabled=True)
+        separator = b' ' * 79 + b'\r\r\n'
+        body = '今晚维护\n\n请保存任务'
+        for index in range(8):
+            host = dict(id=str(index), alias=f'Node {index}', target=f'node{index}.example')
+            banner = f'Broadcast message from ops@node{index} (pts/{index}) (17:00:0{index}):'
+            if index == 7:
+                banner = '来自 ops@node7 的广播消息'
+            reader = asyncio.StreamReader()
+            reader.feed_data(separator + banner.encode() + b'\a\a\r\r\n' + separator
+                             + body.encode() + b'\r\r\n' + separator)
+            reader.feed_eof()
+            async for fields in wall_broadcasts.read_broadcasts(reader, b''):
+                service.receive(host, *fields)
+            event, = service.pending
+            if not index:
+                first_id = event['id']
+                assert event['message'] == banner + '\n\n' + body
+            assert event['id'] == first_id
+        assert event['message'] == body
+        assert [s['host'] for s in event['sources']] == [f'Node {i}' for i in range(8)]
+        assert event['sources'][-1] == dict(host_id='7', host='Node 7', target='node7.example', banner=banner)
+        assert service.take_desktop_notifications() == [event]
+        service.acknowledge(first_id)
+        assert not service.pending
+
+    asyncio.run(run())
+
+
+def test_wall_batch_survives_early_ack_and_expires_from_first_copy(monkeypatch):
+    now = 100
+    monkeypatch.setattr(wall_broadcasts, 'time', SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    service = wall_broadcasts.WallBroadcasts([], None, lambda: None, enabled=True)
+    a, b = (dict(id=name, target=name) for name in ('A', 'B'))
+    service.receive(a, 'Maintenance', False, '')
+    first, = service.take_desktop_notifications()
+    service.acknowledge(first['id'])
+    now += 29
+    service.receive(b, 'Maintenance', False, '')
+    assert not service.pending and not service.take_desktop_notifications()
+    now += 1
+    service.receive(b, 'Maintenance', False, '')
+    second, = service.pending
+    assert second['id'] != first['id']
+    service.configure(False)
+    service.configure(True)
+    service.receive(a, 'Maintenance', False, '')
+    assert service.pending[0]['host'] == 'A'
+
+
+def test_wall_batch_preserves_order_and_keeps_distinct_and_truncated_messages():
+    service = wall_broadcasts.WallBroadcasts([], None, lambda: None, enabled=True)
+    a, b = (dict(id=name, target=name) for name in ('A', 'B'))
+    service.receive(a, '17:00', False, '')
+    service.receive(b, '18:00', False, '')
+    service.take_desktop_notifications()
+    service.receive(b, '17:00', False, '')
+    service.receive(b, '17:00', False, '')
+    assert not service.take_desktop_notifications()
+    service.receive(a, '17:00', True, '')
+    service.receive(b, '17:00', True, '')
+    assert [(e['message'], len(e['sources']), e['truncated']) for e in service.pending] == [
+        ('17:00', 2, False), ('18:00', 1, False), ('17:00', 1, True), ('17:00', 1, True)]
 
 
 def test_wall_listener_lifecycle_and_shared_acknowledgement(monkeypatch):

@@ -170,13 +170,18 @@ def deliver_wall_broadcasts(events, notify):
     if not events:
         return
     title = tr('机器广播', 'Machine broadcast')
+
+    def source_label(event):
+        count = len(event.get('sources', ()))
+        return tr('{count} 台机器', '{count} machines').format(count=count) if count > 1 else event['host']
+
     if len(events) == 1:
         event = events[0]
-        title = f"{title} · {event['host']}"
+        title = f"{title} · {source_label(event)}"
         text = event['message']
-        destination = host_overview_link(event['host_id'])
+        destination = '#overview' if len(event.get('sources', ())) > 1 else host_overview_link(event['host_id'])
     else:
-        text = '\n'.join(f"{event['host']}: {' '.join(event['message'].split())}"[:70] for event in events[:3])
+        text = '\n'.join(f"{source_label(event)}: {' '.join(event['message'].split())}"[:70] for event in events[:3])
         if len(events) > 3:
             text += '\n' + tr('另有 {count} 条广播', 'Plus {count} more broadcasts').format(count=len(events) - 3)
         destination = '#overview'
