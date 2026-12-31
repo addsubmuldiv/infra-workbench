@@ -35,7 +35,7 @@ from .monitoring.probe_cache import ProbeCache, parse_probe_output
 from .monitoring.polling import FleetSchedule
 from .workspace.state_changes import StateChanges
 from .monitoring.snapshot_sections import section_views
-from .hosts.host_alias import HostAliasRequest
+from .hosts.host_alias import HostAlias, HostAliasRequest
 from .storage.store import Store
 from .storage.credentials import create_credential_store
 from .ssh.sudo import SudoService
@@ -91,6 +91,7 @@ class RefreshSettings(BaseModel):
 
 class ConnectionRequest(BaseModel):
     target: str = Field(min_length=1, max_length=253)
+    alias: HostAlias = ''
     user: str | None = Field(default=None, max_length=100)
     port: int | None = Field(default=None, ge=1, le=65535)
     manual: bool = False
@@ -783,6 +784,8 @@ def create_app(data=None, start_poll=True, credential_store=None, frontend_dist=
             if 'host key' in message.lower() or 'host identification' in message.lower():
                 message += '。请核对服务器指纹及本机 SSH 信任记录，再重试。'
             raise HTTPException(400, message) from None
+        if body.alias:
+            host['alias'] = body.alias
         if new:
             hosts.append(host)
         host['auth'] = result['auth']

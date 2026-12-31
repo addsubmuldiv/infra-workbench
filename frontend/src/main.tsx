@@ -760,6 +760,7 @@ function AddMachine({close,imported,notify}:{close:()=>void;imported:(ids:string
   const [clusterId,setClusterId]=useState('');
   const [aliases,setAliases]=useState<string[]>([]),[selectedAliases,setSelectedAliases]=useState<string[]>([]);
   const [query,setQuery]=useState(''),[address,setAddress]=useState(''),[user,setUser]=useState(''),[port,setPort]=useState(22);
+  const [manualAlias,setManualAlias]=useState('');
   const [password,setPassword]=useState(''),[provision,setProvision]=useState(false),[canRemember,setCanRemember]=useState(false);
   const [configPath,setConfigPath]=useState(''),[configError,setConfigError]=useState('');
   const [progress,setProgress]=useState(''),[feedback,setFeedback]=useState('');
@@ -785,7 +786,8 @@ function AddMachine({close,imported,notify}:{close:()=>void;imported:(ids:string
     e.preventDefault();
     if(loading||!canConnect)return;
     setFeedback('');
-    const options={user:user||null,port:manual?port:null,manual,password:password||null,provision,remember_password:!!password&&canRemember,auto_sudo:true,cluster_id:clusterId||null};
+    const options={user:user||null,port:manual?port:null,manual,alias:manual?manualAlias.trim():undefined,
+      password:password||null,provision,remember_password:!!password&&canRemember,auto_sudo:true,cluster_id:clusterId||null};
     const hostIds:string[]=[];
     const failures:{target:string;message:string}[]=[];
     const warnings:string[]=[];
@@ -827,8 +829,11 @@ function AddMachine({close,imported,notify}:{close:()=>void;imported:(ids:string
     </div>
     {mode==='excel'?<RenderBoundary fallback={<RenderFailure title={tr("批量导入暂时无法打开","Bulk import could not open")}/>}><React.Suspense fallback={<p className="subtle">{ui("正在加载…")}</p>}><ServerImport onChanged={imported}/></React.Suspense></RenderBoundary>:<form onSubmit={connect}>
       {manual?<>
-        <label className="form-label">{ui("主机地址")}<input required disabled={loading} placeholder={ui("例如 192.168.1.10")} value={address} onChange={e=>setAddress(e.target.value.trim())}/></label>
-        <label className="form-label">{ui("SSH 端口")}<input required disabled={loading} type="number" min="1" max="65535" value={port} onChange={e=>setPort(+e.target.value)}/></label>
+        <div className="form-row">
+          <label className="form-label">{ui("主机地址")}<input required disabled={loading} placeholder={ui("例如 192.168.1.10")} value={address} onChange={e=>setAddress(e.target.value.trim())}/></label>
+          <label className="form-label">{ui("SSH 端口")}<input required disabled={loading} type="number" min="1" max="65535" value={port} onChange={e=>setPort(+e.target.value)}/></label>
+        </div>
+        <label className="form-label">{tr('机器别名（可选）','Machine alias (optional)')}<input disabled={loading} maxLength={80} autoComplete="off" value={manualAlias} onChange={e=>setManualAlias(e.target.value)} placeholder={tr('例如：训练机 A3','For example: Training A3')}/></label>
       </>:<>
         <p className="config-path"><Terminal size={13}/>{configPath||ui("读取 ~/.ssh/config…")}</p>
         <div className="search-input"><Search size={16}/><input data-dialog-focus disabled={loading} aria-label={ui("搜索 SSH 机器")} placeholder={ui("搜索已保存的机器…")} value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')e.preventDefault()}}/></div>

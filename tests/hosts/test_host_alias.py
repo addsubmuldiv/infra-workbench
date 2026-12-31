@@ -6,6 +6,46 @@ from backend.common.agent_errors import AgentError
 from tests.assistant.test_unified_mcp import fixture_app
 
 
+def test_manual_connection_saves_alias_only_after_success(tmp_path, monkeypatch):
+    from backend.storage.store import Store
+
+    app = create_app(tmp_path, start_poll=False)
+    target = dict(target='192.0.2.10', user='tester', port=2222, manual=True)
+    attempts = []
+
+    async def connect(host, password, provision):
+        attempts.append(host['target'])
+        if password:
+            raise ValueError('synthetic connection failure')
+        return dict(auth='key', message='connected')
+
+    async def probe(*args, **kwargs):
+        return 255, '', 'synthetic probe failure'
+
+    monkeypatch.setattr(app.state.ssh, 'connect', connect)
+    monkeypatch.setattr(app.state.ssh, 'run', probe)
+    with TestClient(app) as client:
+        def submit(**options):
+            return client.post('/api/connect', headers={'X-IWB': '1'}, json={**target, **options})
+
+        for invalid in ('x' * 81, 'bad\nname'):
+            assert submit(alias=invalid).status_code == 422
+        assert not attempts
+        assert submit(alias='  训练机 A3  ').status_code == 200
+        assert attempts == [target['target']]
+        [host] = client.get('/api/state').json()['hosts']
+        assert host['alias'] == '训练机 A3' and host['target'] == target['target']
+        assert submit(alias='另一台', password='invalid').status_code == 400
+        assert submit(alias='   ').status_code == 200
+        assert submit().status_code == 200
+        store = Store(tmp_path/'workbench.db')
+        try:
+            [saved] = store.load('hosts', [])
+            assert saved['id'] == host['id'] and saved['alias'] == '训练机 A3'
+        finally:
+            store.db.close()
+
+
 def test_alias_save_clear_validate_and_persist(tmp_path):
     app=create_app(tmp_path,start_poll=False)
     app.state.hosts.append(dict(id='a',target='10.0.0.1',manual=True,user='u',port=22))
